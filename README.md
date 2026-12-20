@@ -2,6 +2,13 @@
 
 Painel de edição de vídeos com processamento no computador da equipe. Esta prévia permite enviar um original, gerar cortes, revisar versões, salvar legendas e simular aprovações. Cada instalação atende uma equipe. O código não inclui contas, identidades de marca, vozes, acervo ou publicador.
 
+## Guias de instalação e operação
+
+- [Usar sua GPU, testar NVIDIA e Intel, trocar de computador ou voltar à CPU](docs/gpu.md)
+- [Configurar o login, guardar as chaves e separar o código dos dados privados](docs/acesso.md)
+- [Configurar a hospedagem e o banco](docs/preview.md)
+- [Receber vídeos de outros computadores](docs/storage.md)
+
 ## Acesso remoto
 
 Para usar a nuvem privada sem abrir uma porta no computador, siga o [guia do Supabase Storage](docs/storage.md). O painel recebe pedidos mesmo quando o notebook está desligado. O processamento retoma quando o editor local volta a executar.

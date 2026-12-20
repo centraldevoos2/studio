@@ -14,7 +14,7 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-from . import quota
+from . import encoder, quota
 
 HOME = Path.home() / ".studio-local"
 work = HOME / "edits"
@@ -230,26 +230,9 @@ def edit(j, src, out):
     cmd += ["-filter_complex", vf, "-map", "[out]"]
     if a:
         cmd += ["-map", "[snd]", "-c:a", "aac", "-b:a", "192k", "-shortest"]
-    cmd += [
-        "-map_metadata",
-        "-1",
-        "-c:v",
-        "libx264",
-        "-crf",
-        "19",
-        "-pix_fmt",
-        "yuv420p",
-        "-threads",
-        "2" if Path("correcao.json").exists() else "4",
-        "-preset",
-        "veryfast",
-        "-movflags",
-        "+faststart",
-        "-t",
-        str((end - start) / speed),
-        str(out),
-    ]
-    run(cmd, 1800)
+    cmd += ["-map_metadata", "-1"]
+    tail = ["-movflags", "+faststart", "-t", str((end - start) / speed), str(out)]
+    encoder.render(cmd, tail, run, Replan, "2" if Path("correcao.json").exists() else "4")
     actual, snd, video = probe(out)
     if abs(actual - (end - start) / speed) > 0.18 or (
         a and (not snd or abs(float(snd["duration"]) - float(video["duration"])) > 0.09)
