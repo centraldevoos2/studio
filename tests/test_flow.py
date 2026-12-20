@@ -195,3 +195,70 @@ def test_loopback_media_only(monkeypatch):
         monkeypatch.setenv("STUDIO_MEDIA_ORIGIN", value)
         with pytest.raises(RuntimeError):
             origin("STUDIO_MEDIA_ORIGIN")
+
+
+@pytest.mark.parametrize(
+    "primary,secondary,ok",
+    [
+        (89, None, True),
+        (90, None, False),
+        (100, None, False),
+        (89, 90, False),
+        (90, 10, False),
+        (10, 89, True),
+        (None, 10, False),
+    ],
+)
+def test_account_limit(monkeypatch, primary, secondary, ok):
+    facts = dict(
+        limitId="codex",
+        spendControlReached=False,
+        credits=dict(hasCredits=False, balance=0, unlimited=False),
+        primary=dict(usedPercent=primary),
+        secondary=None if secondary is None else dict(usedPercent=secondary),
+    )
+    monkeypatch.setattr(quota, "read", lambda: dict(ordinaryUsageAllowed=True, rateLimits=facts))
+    if ok:
+        quota.check()
+    else:
+        with pytest.raises(RuntimeError):
+            quota.check()
+
+
+def test_one_login_only(env):
+    from werkzeug.security import generate_password_hash
+
+    app, cfg, password = env
+    team = Team(env, "admin")
+    with sqlite3.connect(cfg["DB"]) as con:
+        uid = con.execute("SELECT uid FROM members WHERE login='admin'").fetchone()[0]
+    common = secrets.token_urlsafe(20)
+    app.config["SHARED_ACCESS"] = dict(user="sample", uid=uid, hash=generate_password_hash(common))
+    assert team.client.get("/api/me").status_code == 401
+    team.post("login", 401, user="admin", password=password)
+    team.post("login", 401, user="editor", password=common)
+    team.post("login", 401, user="sample", password=password)
+    assert team.post("login", user="sample", password=common)["shared"]
+    assert team.client.get("/api/me").json["user"] == "sample"
+    audit = team.client.get("/api/admin/activity").json
+    assert audit["entries"][0]["actor"] == "sample"
+    assert [p["login"] for p in audit["people"]] == ["sample"]
+    with sqlite3.connect(cfg["DB"]) as con:
+        con.execute("UPDATE members SET active=0 WHERE uid=?", (uid,))
+    assert team.client.get("/api/state").status_code == 401
+    team.post("login", 403, user="sample", password=common)
+    with pytest.raises(RuntimeError):
+        make(dict(cfg, SHARED_ACCESS={}))
+
+
+def test_media_binding(tmp_path):
+    from worker import notebook
+
+    path = tmp_path / "media.json"
+    link = notebook.Connection("https://example.org", "http://127.0.0.1:5942", secrets.token_urlsafe(40))
+    for origin, secret in [("https://other.example", secrets.token_urlsafe(40)), (link.origin, link.token)]:
+        notebook.save(
+            path, dict(STUDIO_ORIGIN=origin, STUDIO_MEDIA_SECRET=secret, STUDIO_MEDIA_ROOT=str(tmp_path))
+        )
+        with pytest.raises(ValueError):
+            notebook.start_media(link, path)

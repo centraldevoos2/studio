@@ -81,8 +81,17 @@ def describe(a):
     )
 
 
+def shared_access():
+    access = app.config.get("SHARED_ACCESS")
+    if access:
+        require(g.user and g.user["uid"] == access["uid"], 403)
+        g.user["login"] = access["user"]
+
+
 def account():
-    return dict(user=g.user["login"], role=g.user["role"], setup=False)
+    return dict(
+        user=g.user["login"], role=g.user["role"], setup=False, shared=bool(app.config.get("SHARED_ACCESS"))
+    )
 
 
 def before():
@@ -117,20 +126,35 @@ def before():
         )
     if request.endpoint == "login":
         return
-    g.session = digest(request.cookies.get("studio", ""))
+    g.session = session_id(request.cookies.get("studio", ""))
     g.user = one(
         "SELECT m.* FROM members m JOIN sessions s ON s.member=m.uid WHERE s.digest=? AND m.active=1 AND s.expires>?",
         g.session,
         now(),
     )
     require(g.user, 401, "Entre novamente.")
+    shared_access()
+
+
+def session_id(sid):
+    access = app.config.get("SHARED_ACCESS")
+    return digest(access["hash"] + ":" + sid) if access else digest(sid)
 
 
 def login():
     user = text("user", 200).lower()
     password = g.data.get("password")
     require(isinstance(password, str) and 1 <= len(password) <= 512)
-    if app.config["CLOUD"]:
+    access = app.config.get("SHARED_ACCESS")
+    if access:
+        require(
+            user == access["user"] and check_password_hash(access["hash"], password),
+            401,
+            "Confira o usuário e a senha.",
+        )
+        g.user = one("SELECT * FROM members WHERE uid=? AND active=1", access["uid"])
+        shared_access()
+    elif app.config["CLOUD"]:
         try:
             result = requests.post(
                 app.config["AUTH_URL"] + "/auth/v1/token?grant_type=password",
@@ -155,7 +179,7 @@ def login():
     require(g.user, 403, "Usuário sem vínculo com esta equipe.")
     sid = secrets.token_urlsafe(40)
     run("DELETE FROM sessions WHERE expires<=?", now())
-    run("INSERT INTO sessions VALUES(?,?,?)", digest(sid), g.user["uid"], now() + 3600)
+    run("INSERT INTO sessions VALUES(?,?,?)", session_id(sid), g.user["uid"], now() + 3600)
     run("UPDATE members SET last_login=? WHERE uid=?", stamp(), g.user["uid"])
     audit("Entrada")
     resp = jsonify(account())
@@ -169,6 +193,15 @@ def make(config):
     root = Path(__file__).resolve().parents[1] / "public"
     a = Flask(__name__, static_folder=str(root), static_url_path="")
     a.config.update(config)
+    access = config.get("SHARED_ACCESS")
+    if access is not None and not (
+        isinstance(access, dict)
+        and set(access) == {"uid", "user", "hash"}
+        and all(isinstance(v, str) and v.strip() for v in access.values())
+        and re.fullmatch(r"[a-z0-9._-]{3,64}", access["user"])
+        and access["hash"].startswith("scrypt:")
+    ):
+        raise RuntimeError("Configuração de acesso único inválida.")
     if (
         not config.get("PROFILES")
         or not isinstance(config["PROFILES"], dict)
@@ -268,6 +301,10 @@ def make(config):
     def activity():
         require(g.user["role"] == "admin", 403)
         people = rows("SELECT login,role,last_login,active FROM members ORDER BY login")
+        if app.config.get("SHARED_ACCESS"):
+            people = [
+                dict(login=g.user["login"], role=g.user["role"], last_login=g.user["last_login"], active=1)
+            ]
         q = request.args
         conditions = ["id<?"]
         args = [q.get("before", type=int) or 2**63 - 1]
@@ -565,6 +602,7 @@ def cloud():
     return make(
         dict(
             CLOUD=True,
+            SHARED_ACCESS=json.loads(os.environ.get("STUDIO_SHARED_ACCESS", "null")),
             ORIGIN=origin("STUDIO_ORIGIN"),
             AUTH_URL=origin("SUPABASE_URL"),
             AUTH_KEY=os.environ["SUPABASE_PUBLISHABLE_KEY"],

@@ -48,3 +48,24 @@ No notebook, use `python -m worker.notebook --pair CAMINHO`. O arquivo JSON priv
 ## Prévia pessoal neste computador
 
 A única exceção ao HTTPS para mídia é `http://127.0.0.1:5942`. Use este valor apenas na instalação pessoal de uma pessoa em um único computador. O navegador e o editor precisam rodar na mesma máquina. Quando solicitado pelo navegador, permita apenas a esta página o acesso local. Não publique essa porta na rede. Para usar de outra máquina, configure o servidor de mídia HTTPS separado.
+
+## Conta compartilhada opcional
+
+Para operar com um único login, use a variável sensível STUDIO_SHARED_ACCESS apenas no servidor. Informe um objeto JSON com os campos uid (identificador de um único membro ativo), user (apelido em minúsculas) e hash (resultado de werkzeug.security.generate_password_hash com scrypt). Use senha exclusiva. Nunca envie senhas ou configurações do ambiente para o Git. O modo compartilhado substitui no painel o login individual. O vínculo, a sessão e a atividade continuam no banco. A autoria será a mesma para todos. Alterar o hash invalida as sessões dessa conta. O modo individual fica disponível para outras instalações que omitirem a variável.
+
+O editor consulta a franquia imediatamente antes de cada análise. Ao ler 90% ou mais em qualquer janela não inicia outra chamada. Uma análise iniciada abaixo desse patamar ainda pode ultrapassá-lo. O modelo local padrão é gpt-6.1-terra, configurável por STUDIO_MODEL. A assinatura só é verificada no notebook.
+
+## Iniciar a mídia local junto com o editor
+
+Com o ambiente Python configurado, use um diretório privado fora do repositório para dois arquivos JSON.
+
+- pair.json contém ORIGIN, MEDIA_ORIGIN e WORKER.
+- media.json contém STUDIO_ORIGIN, STUDIO_MEDIA_ROOT (pasta absoluta já existente, exclusiva de vídeos) e STUDIO_MEDIA_SECRET. O valor de STUDIO_ORIGIN deve ser igual a ORIGIN, sem barra final.
+
+Execute no computador que guarda os vídeos, substituindo os caminhos abaixo.
+
+~~~powershell
+python -m worker.notebook --pair ../privado/pair.json --local-media ../privado/media.json --assisted
+~~~
+
+Este comando inicia os dois componentes em um único processo. A sessão do Codex fica no computador. Omita --assisted para usar apenas os ajustes locais.

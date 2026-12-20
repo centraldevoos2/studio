@@ -47,4 +47,4 @@ node --check public/main.js
 
 O teste de navegador usa perfil temporário, servidor local e clipe sintético. É ignorado se Playwright não estiver instalado. Os testes não chamam o modelo nem redes sociais.
 
-Veja [a configuração da prévia remota](docs/preview.md). Antes da distribuição pública, escolha uma licença e revise a titularidade dos componentes. Este repositório está em preparação privada.
+Veja [a configuração da prévia remota](docs/preview.md). O código deste Studio está sob a [licença MIT](LICENSE). Não inclui contas, vídeos, arquivos de clientes ou credenciais de serviços externos.

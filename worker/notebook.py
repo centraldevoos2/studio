@@ -435,6 +435,27 @@ def setup(link, root):
     work.mkdir(parents=True, exist_ok=True)
 
 
+def start_media(link, path):
+    from waitress import create_server
+
+    from studio.storage import storage_app
+
+    cfg = load(path)
+    if link.media != "http://127.0.0.1:5942" or cfg["STUDIO_ORIGIN"] != link.origin:
+        raise ValueError("Confira o vínculo com o servidor de mídia local.")
+    if cfg["STUDIO_MEDIA_SECRET"] == link.token:
+        raise ValueError("As chaves de mídia e edição precisam ser diferentes.")
+    root = Path(cfg["STUDIO_MEDIA_ROOT"])
+    if not root.is_absolute() or not root.is_dir():
+        raise ValueError("Pasta de vídeos indisponível.")
+    for key in ("STUDIO_ORIGIN", "STUDIO_MEDIA_SECRET", "STUDIO_MEDIA_ROOT"):
+        os.environ[key] = cfg[key]
+    server = create_server(storage_app(), host="127.0.0.1", port=5942, max_request_body_size=290 * 1024**2)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    return thread
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -444,7 +465,10 @@ if __name__ == "__main__":
     )
     args.add_argument("--once", action="store_true")
     args.add_argument("--pair", type=Path, help="Arquivo privado de conexão")
+    args.add_argument("--local-media", type=Path, help="Arquivo privado de mídia no mesmo computador")
     opt = args.parse_args()
+    if opt.local_media and (not opt.pair or opt.once):
+        args.error("--local-media exige --pair e execução contínua")
     if opt.pair:
         cfg = load(opt.pair)
         link = Connection(cfg["ORIGIN"], cfg["MEDIA_ORIGIN"], cfg["WORKER"])
@@ -463,7 +487,10 @@ if __name__ == "__main__":
 
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
     logging.basicConfig(filename=work / "worker.log", level=logging.INFO, format="%(asctime)s %(message)s")
+    media_thread = start_media(link, opt.local_media) if opt.local_media else None
     while True:
+        if media_thread and not media_thread.is_alive():
+            raise RuntimeError("Servidor de mídia interrompido.")
         try:
             used = run_one(opt.assisted)
             if opt.once:

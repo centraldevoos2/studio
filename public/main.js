@@ -40,10 +40,11 @@ function form(id,fn){
 }
 async function login(info){
   me=info
-  if(me.role==='admin')views.audit=['Equipe e histórico','M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a7 6 0 0 1 14 0v2M16 5a4 4 0 0 1 0 7m2 2a6 5 0 0 1 4 5v2']
+  if(me.role==='admin')views.audit=[me.shared?'Histórico':'Equipe e histórico','M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a7 6 0 0 1 14 0v2M16 5a4 4 0 0 1 0 7m2 2a6 5 0 0 1 4 5v2']
   else delete views.audit
   $('signin').reset();$('signin').hidden=true
   $('access').hidden=true;$('workspace').hidden=false
+  $('people').hidden=!!me.shared
   $('account').textContent=me.user+' ▾'
   await refresh(true)
   if(me===info&&state&&state.guideSeen===false&&!modal.open)tutorial()
@@ -64,14 +65,14 @@ $('account').onclick=()=>{
 const views={
   review:['Para revisar','M3 4h18v16H3z M8 12l3 3 5-6'],
   queue:['Produção','M3 5h18M3 12h12M3 19h7M18 10l4 3-4 3z'],
-  files:['Envios da equipe','M2 5h8l2 3h10v12H2z M12 17v-6m-3 3 3-3 3 3'],
+  files:['Envios','M2 5h8l2 3h10v12H2z M12 17v-6m-3 3 3-3 3 3'],
   all:['Biblioteca','M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z'],
   agenda:['Calendário','M3 5h18v16H3z M3 10h18M8 3v5M16 3v5'],
   live:['Publicados','M21 12a9 9 0 1 0-9 9M9 12l3 3 9-10']
 }
 const lessons=[
   ['review','01','Comece pela revisão','Em <b>Para revisar</b>, filtre por perfil e abra o vídeo. Assista com som e confira a frase de abertura, o ritmo da voz e a chamada final.','Para a sua primeira edição, escolha um vídeo pronto. Você pode baixar o arquivo sem mudar o original.'],
-  ['files','02','Envie um vídeo','Em <b>Enviar vídeo</b>, escolha o perfil e o arquivo. Depois, abra o original em <b>Envios da equipe</b>.','A criação do zero depende de um motor de produção conectado.'],
+  ['files','02','Envie um vídeo','Em <b>Enviar vídeo</b>, escolha o perfil e o arquivo. Depois, abra o original em <b>Envios</b>.','A criação do zero depende de um motor de produção conectado.'],
   ['all','03','Dirija a edição','Em <b>Editor IA</b>, use <b>Pedir sugestão</b> para conversar ou <b>Gerar versão</b> para editar. Em <b>Ajustes</b>, altere a headline, corte, enquadramento, velocidade e áudio.','Experimente “Reduza o volume em 2 dB”. A velocidade muda a voz e a imagem juntas.'],
   ['queue','04','Acompanhe o pedido','Abra <b>Produção</b> para ver o andamento, a causa de uma falha e a próxima ação. Se o editor desconectar, o pedido fica na fila até o notebook voltar.','Evite enviar o mesmo pedido de novo. Quando estiver pronto, abra a nova versão e compare com o original.'],
   ['agenda','05','Aprove só a versão final','Em <b>Legenda</b>, salve o texto do post. Abra <b>Aprovar</b>, confira o perfil e o horário de Brasília e marque a confirmação. <b>Aprovar e simular</b> registra uma simulação no calendário.','Confira o agendamento em Calendário sem publicar. Para rever este guia, use Como usar o Studio no menu.']
@@ -214,7 +215,7 @@ $('upload').onclick=()=>{
   if(!state)return
   openBox('Enviar vídeo',`<form id="up"><label>Perfil<select name="profile">${options()}</select></label>
     <label>Arquivo MP4 ou MOV · até 280 MB<input type="file" accept=".mp4,.mov" name="file" required></label>
-    <p>Até 10 minutos e 4K. O original fica em Envios da equipe. Abra o vídeo para pedir uma edição.</p>
+    <p>Até 10 minutos e 4K. O original fica em Envios. Abra o vídeo para pedir uma edição.</p>
     <progress id="progress" hidden max="100"></progress><button class="primary">Enviar para a biblioteca</button></form>`)
   if($('profile').value!=='all')$('up').elements.profile.value=$('profile').value
   form('up',async d=>{

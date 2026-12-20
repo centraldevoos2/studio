@@ -7,6 +7,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+STOP_AT = 90
 WAIT = "Franquia do ChatGPT indisponível ou perto do limite. O pedido será retomado automaticamente."
 
 
@@ -32,7 +33,7 @@ def allowed(response):
     if limits.get("secondary") is not None:
         windows.append(limits["secondary"])
     return all(
-        isinstance(w, dict) and type(w.get("usedPercent")) in (int, float) and 0 <= w["usedPercent"] < 90
+        isinstance(w, dict) and type(w.get("usedPercent")) in (int, float) and 0 <= w["usedPercent"] < STOP_AT
         for w in windows
     )
 
@@ -127,7 +128,6 @@ def clean_env():
 def ask(prompt, frame):
     import tempfile
 
-    check()
     exe = shutil.which("codex.exe") or shutil.which("codex")
     if not exe:
         raise RuntimeError(WAIT)
@@ -145,6 +145,8 @@ def ask(prompt, frame):
             "exec",
             "--ignore-user-config",
             "--ephemeral",
+            "--model",
+            os.environ.get("STUDIO_MODEL", "gpt-6.1-terra"),
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
@@ -160,6 +162,7 @@ def ask(prompt, frame):
             str(frame.resolve()),
             "-",
         ]
+        check()
         proc = subprocess.run(cmd, input=prompt.encode("utf8"), timeout=360, **options)
         if proc.returncode or not result.is_file():
             raise RuntimeError("A sessão local não concluiu a análise.")

@@ -3,6 +3,7 @@
 !/.gitattributes
 !/.vercelignore
 !/README.md
+!/LICENSE
 !/requirements.txt
 !/vercel.json
 !/public/
