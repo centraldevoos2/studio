@@ -8,3 +8,4 @@ supabase/
 *.sqlite*
 *.mp4
 *.mov
+pyproject.toml
