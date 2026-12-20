@@ -180,3 +180,18 @@ def test_isolated_teams(env, tmp_path):
     assert other.put(urlsplit(grant["url"]).path, data=DATA).status_code == 403
     other.set_cookie("studio", t.client.get_cookie("studio").value)
     assert other.get("/api/state").status_code == 401
+
+
+def test_loopback_media_only(monkeypatch):
+    from studio.app import origin
+
+    local = "http://127.0.0.1:5942"
+    monkeypatch.setenv("STUDIO_MEDIA_ORIGIN", local)
+    assert origin("STUDIO_MEDIA_ORIGIN") == local
+    monkeypatch.setenv("STUDIO_ORIGIN", local)
+    with pytest.raises(RuntimeError):
+        origin("STUDIO_ORIGIN")
+    for value in [local + "@example.org", "http://example.org", "http://127.0.0.1:80", local + "/"]:
+        monkeypatch.setenv("STUDIO_MEDIA_ORIGIN", value)
+        with pytest.raises(RuntimeError):
+            origin("STUDIO_MEDIA_ORIGIN")

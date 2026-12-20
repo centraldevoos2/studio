@@ -553,6 +553,8 @@ def machine(a):
 
 def origin(key):
     value = os.environ[key]
+    if key == "STUDIO_MEDIA_ORIGIN" and value == "http://127.0.0.1:5942":
+        return value
     parsed = urlsplit(value)
     if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", value) or not parsed.hostname:
         raise RuntimeError("Endereço HTTPS inválido.")

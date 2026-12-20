@@ -44,3 +44,7 @@ No notebook, use `python -m worker.notebook --pair CAMINHO`. O arquivo JSON priv
 3. Ensaie migração sobre cópias. Confira identificadores, versões, hashes, calendário, cancelamentos, recibos e pedidos em aberto.
 4. Mantenha as simulações fora do publicador. Só uma origem poderá publicar. Nunca repita automaticamente um envio de resultado incerto.
 5. Antes da troca, ensaie restauração e reconcilie todas as mudanças desde o backup.
+
+## Prévia pessoal neste computador
+
+A única exceção ao HTTPS para mídia é `http://127.0.0.1:5942`. Use este valor apenas na instalação pessoal de uma pessoa em um único computador. O navegador e o editor precisam rodar na mesma máquina. Quando solicitado pelo navegador, permita apenas a esta página o acesso local. Não publique essa porta na rede. Para usar de outra máquina, configure o servidor de mídia HTTPS separado.
