@@ -4,6 +4,7 @@ import hashlib
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import requests
@@ -11,7 +12,7 @@ from flask import abort, current_app
 
 from . import storage
 
-PART = 40 * 1024**2
+PART = 4 * 1024**2
 BUCKET = "studio-videos"
 _lock = threading.Lock()
 
@@ -76,10 +77,24 @@ def sign(path, write=False):
     return current_app.config["AUTH_URL"] + "/storage/v1" + url
 
 
+def links(key, size, write=False):
+    files = parts(key, size)
+    if len(files) == 1:
+        return [sign(files[0][0], write)]
+    application = current_app._get_current_object()
+
+    def make_link(file):
+        with application.app_context():
+            return sign(file[0], write)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(make_link, files))
+
+
 def grant(item):
     return {
         "chunk": PART,
-        "parts": [sign(path, True) for path, _ in parts(item["id"], item["size"])],
+        "parts": links(item["id"], item["size"], True),
         "ticket": storage.signer("bucket").dumps(item),
     }
 
@@ -88,7 +103,7 @@ def manifest(asset):
     return {
         "size": asset["size_bytes"],
         "sha": asset["sha"],
-        "parts": [sign(path) for path, _ in parts(asset["id"], asset["size_bytes"])],
+        "parts": links(asset["id"], asset["size_bytes"]),
     }
 
 

@@ -230,17 +230,33 @@ $('upload').onclick=()=>{
     for(const [index,url] of (grant.parts||[grant.url]).entries()){
       const off=index*(grant.chunk||0)
       const part=grant.parts?d.file.slice(off,off+grant.chunk,'video/mp4'):d.file
-      const res=await new Promise((resolve,reject)=>{
+      const send=()=>new Promise((resolve,reject)=>{
         const xhr=new XMLHttpRequest()
         xhr.open('PUT',url)
         xhr.responseType='json'
+        xhr.timeout=240000
+        xhr.ontimeout=()=>reject(Error('Tempo de envio esgotado.'))
         xhr.upload.onprogress=e=>progress.value=100*(off+e.loaded)/d.file.size
         xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve(xhr.response):reject(Error(xhr.response?.message||xhr.response?.error||'Arquivo não aceito.'))
         xhr.onerror=()=>reject(Error('Envio interrompido. Tente novamente.'))
         xhr.setRequestHeader('Content-Type',grant.parts?'video/mp4':'application/octet-stream')
         xhr.send(part)
       })
-      if(!grant.parts)receipt=res?.receipt
+      if(!grant.parts)receipt=(await send())?.receipt
+      else for(let attempt=0;attempt<3;attempt++){
+        try{await send();break}
+        catch(error){
+          const saved=await api('check-part',{ticket:grant.ticket,index}).catch(()=>null)
+          if(saved){
+            const digest=await crypto.subtle.digest('SHA-256',await part.arrayBuffer())
+            const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+            if(saved.sha!==hex)throw Error('Parte inconsistente. Selecione o arquivo novamente.')
+            break
+          }
+          if(attempt===2||!me)throw error
+          await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)))
+        }
+      }
     }
     if(grant.parts){
       const b=$('up')?.querySelector('button')

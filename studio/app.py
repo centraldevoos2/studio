@@ -380,6 +380,27 @@ def make(config):
             audit("Envio", x["id"], x["name"])
         return dict(id=x["id"])
 
+    @a.post("/api/check-part")
+    def check_part():
+        require(config.get("BUCKET_LOGIN"), 404)
+        item = storage.read("bucket", text("ticket", 4096))
+        require(item["kind"] == "source" and item["author"] == g.user["uid"], 403)
+        files = bucket.parts(item["id"], item["size"])
+        index = g.data.get("index")
+        require(type(index) is int and 0 <= index < len(files))
+        path, expected = files[index]
+        if "db" in g:
+            g.pop("db").close()
+        with bucket.endpoint("authenticated/", path, stream=True) as r:
+            h = hashlib.sha256()
+            size = 0
+            for block in r.iter_content(512 * 1024):
+                size += len(block)
+                require(size <= expected)
+                h.update(block)
+        require(size == expected)
+        return dict(sha=h.hexdigest())
+
     @a.post("/api/confirm-transfer")
     @a.post("/api/machine/confirm-transfer")
     def check_transfer():

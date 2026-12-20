@@ -292,7 +292,9 @@ class Connection:
             )
         ):
             raise Review("Armazenamento diferente do configurado.")
-        res = requests.request(method, url, timeout=(10, 600), allow_redirects=False, **kw)
+        res = requests.request(
+            method, url, timeout=(180 if method == "PUT" else 10, 600), allow_redirects=False, **kw
+        )
         if res.status_code != 200:
             raise RuntimeError("Transferência interrompida.")
         return res

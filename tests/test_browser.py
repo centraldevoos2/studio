@@ -19,7 +19,8 @@ class Quiet(WSGIRequestHandler):
         pass
 
 
-def test_render_in_browser(tmp_path, monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_render_in_browser(tmp_path, monkeypatch, split):
     pw = pytest.importorskip("playwright.sync_api")
     cfg = build(tmp_path)
     password = secrets.token_urlsafe(20)
@@ -30,8 +31,49 @@ def test_render_in_browser(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDIO_ORIGIN", origin)
     monkeypatch.setenv("STUDIO_MEDIA_SECRET", cfg["MEDIA_SECRET"])
     monkeypatch.setenv("STUDIO_MEDIA_ROOT", str(tmp_path / "media"))
-    store = make_server("127.0.0.1", 0, storage_app(), threaded=True, request_handler=Quiet)
+    files = storage_app()
+    if split:
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        from flask import abort, request
+
+        from studio import bucket, storage
+
+        files.after_request(storage.cors)
+        data = {}
+        failed = set()
+        cfg["BUCKET_LOGIN"] = True
+        app.config["BUCKET_LOGIN"] = True
+        monkeypatch.setattr(bucket, "PART", 65536)
+
+        @files.route("/storage/v1/object/upload/sign/<path:path>", methods=["PUT"])
+        @files.route("/storage/v1/object/sign/<path:path>", methods=["GET"])
+        def handle(path):
+            if request.method == "GET":
+                return data[path], 200, {"Content-Type": "video/mp4"}
+            if path in data:
+                abort(409)
+            if path.endswith("/001.mp4") and not failed:
+                failed.add(path)
+                abort(503)
+            data[path] = request.data
+            if path.endswith("/000.mp4") and len(data) == 1:
+                abort(503)
+            return {}
+
+        def endpoint(op, path, **opts):
+            if op == "authenticated/":
+                if path not in data:
+                    abort(503)
+                return nullcontext(SimpleNamespace(iter_content=lambda n: [data[path]]))
+            name = "url" if op == "upload/sign/" else "signedURL"
+            return nullcontext(SimpleNamespace(json=lambda: {name: f"/object/{op}{path}?token=test"}))
+
+        monkeypatch.setattr(bucket, "endpoint", endpoint)
+    store = make_server("127.0.0.1", 0, files, threaded=True, request_handler=Quiet)
     remote = "http://127.0.0.1:" + str(store.server_port)
+    app.config["AUTH_URL"] = remote
     threading.Thread(target=store.serve_forever, daemon=True).start()
     app.config.update(ORIGIN=origin, MEDIA_ORIGIN=remote)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -61,6 +103,9 @@ def test_render_in_browser(tmp_path, monkeypatch):
         ],
         check=True,
     )
+    if split:
+        with media.open("ab") as out:
+            out.write((65536).to_bytes(4, "big") + b"free" + bytes(65528))
     sha = hashlib.sha256(media.read_bytes()).hexdigest()
     try:
         with pw.sync_playwright() as p:
@@ -86,6 +131,9 @@ def test_render_in_browser(tmp_path, monkeypatch):
             page.set_input_files("input[type=file]", media)
             page.click("#up button")
             page.click('[data-tab="Ajustes"]')
+            if split:
+                page.wait_for_selector("a[data-download]:visible")
+                assert failed
             page.select_option("[name=speed]", "1.2")
             page.fill("[name=gain]", "-2")
             page.click("#adjust button")
@@ -120,9 +168,18 @@ def test_render_in_browser(tmp_path, monkeypatch):
         result = next(notebook.work.glob("*/video.mp4"))
         duration, audio, video = notebook.probe(result)
         assert abs(duration - 3) < 0.18 and abs(float(audio["duration"]) - float(video["duration"])) < 0.09
-        assert any(
-            sha == hashlib.sha256(v.read_bytes()).hexdigest() for v in (tmp_path / "media").iterdir()
-        )
+        if split:
+            original = next(iter(data)).rsplit("/", 1)[0]
+            assert (
+                hashlib.sha256(
+                    b"".join(data[k] for k in sorted(data) if k.startswith(original))
+                ).hexdigest()
+                == sha
+            )
+        else:
+            assert any(
+                sha == hashlib.sha256(v.read_bytes()).hexdigest() for v in (tmp_path / "media").iterdir()
+            )
     finally:
         store.shutdown()
         store.server_close()
