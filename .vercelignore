@@ -1,0 +1,10 @@
+worker/
+tests/
+docs/
+supabase/
+.env*
+**/__pycache__/
+.git/
+*.sqlite*
+*.mp4
+*.mov

@@ -1,0 +1,182 @@
+import secrets
+import sqlite3
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+
+import pytest
+
+from studio.app import TZ, make
+from studio.local import build, member
+from worker import quota
+
+DATA = b"\0\0\0\x18ftyp" + b"0" * 200
+
+
+@pytest.fixture
+def env(tmp_path):
+    cfg = build(tmp_path)
+    a = make(cfg)
+    a.testing = True
+    password = secrets.token_urlsafe(24)
+    for name in ["editor", "admin"]:
+        member(cfg, name, name, password)
+    return a, cfg, password
+
+
+class Team:
+    def __init__(self, env, name="editor"):
+        a, self.cfg, password = env
+        self.client = a.test_client()
+        self.headers = {"X-Studio": "1", "Origin": self.cfg["ORIGIN"]}
+        assert self.post("login", user=name, password=password)["role"] == name
+
+    def post(self, path, code=200, **data):
+        res = self.client.post("/api/" + path, json=data, headers=self.headers)
+        assert res.status_code == code, (path, res.status_code, res.data)
+        return res.json
+
+    def worker(self, path, lease="", code=200, **payload):
+        res = self.client.post(
+            "/api/machine/" + path,
+            json=payload,
+            headers={"Authorization": "Bearer " + self.cfg["WORKER"], "X-Lease": lease},
+        )
+        assert res.status_code == code, (res.status_code, res.data)
+        return res.json
+
+    def put(self, grant, video=DATA):
+        path = urlsplit(grant["url"]).path
+        receipt = self.client.put(path, data=video)
+        assert receipt.status_code == 200
+        assert self.client.put(path, data=video).status_code == 409
+        return receipt.json
+
+    def source(self):
+        x = self.put(self.post("uploads", name="test.mp4", profile="demo", size=len(DATA)))
+        r = self.post("uploads/finish", **x)
+        assert self.post("uploads/finish", **x) == r
+        return r["id"]
+
+    def edit(self, key):
+        jid = str(uuid.uuid4())
+        args = dict(id=jid, source=key, kind="edit", plan={"velocidade": 1.2}, prompt="1.2x")
+        self.post("job", **args)
+        self.post("job", **args)
+        return jid
+
+    def done(self, key):
+        jid = self.edit(key)
+        j = self.worker("next")["job"]
+        lease = j["lease"]
+        assert j["id"] == jid
+        grant = self.worker(
+            "status/" + jid, lease, title="Edited", caption="Test", answer="Done", size=len(DATA)
+        )
+        r = self.put(grant)
+        out = self.worker("finish/" + jid, lease, **r)
+        self.worker("finish/" + jid, lease, 409, **r)
+        return out["id"]
+
+
+def test_login_roles(env):
+    a, cfg, pwd = env
+    assert a.test_client().get("/api/state").status_code == 401
+    team = Team(env)
+    assert team.client.get("/api/admin/activity").status_code == 403
+    assert team.client.post("/api/tutorial", json={"action": "completed"}).status_code == 403
+    assert team.client.post("/api/machine/next", json={}).status_code == 403
+    team.post("tutorial", action="completed")
+    assert team.client.get("/api/state").json["guideSeen"]
+    assert len(Team(env, "admin").client.get("/api/admin/activity").json["entries"]) >= 3
+    team.post("logout")
+    assert team.client.get("/api/state").status_code == 401
+
+
+def test_direct_video(env):
+    t = Team(env)
+    key = t.source()
+    assert t.client.get(urlsplit(t.client.get("/api/media/" + key).location).path).data == DATA
+    assert env[0].test_client().get("/api/media/" + key).status_code == 401
+    assert t.client.get("/files/invalid").status_code == 403
+    t.post("uploads/finish", 403, receipt="forged")
+    t.post("uploads", 400, name="a.mp4", size=300 * 1024**2, profile="demo")
+    assert (
+        t.client.put(
+            urlsplit(t.post("uploads", name="b.mp4", size=len(DATA), profile="demo")["url"]).path,
+            data=b"x" * len(DATA),
+        ).status_code
+        == 400
+    )
+
+
+def test_worker_disconnect(env, monkeypatch):
+    t = Team(env)
+    jid = t.edit(t.source())
+    j = t.worker("next")["job"]
+    assert t.worker("next")["job"] is None
+    t.worker("next", j["lease"], id=jid)
+    import studio.app as server
+
+    clock = server.now()
+    monkeypatch.setattr(server, "now", lambda: clock + 245)
+    again = t.worker("next")["job"]
+    assert again["attempt"] == 2 and j["lease"] != again["lease"]
+    t.worker("status/" + jid, j["lease"], 409, answer="Old")
+    t.worker("status/" + jid, again["lease"], error=True, answer="Network")
+    assert not t.worker("next")["job"]
+    monkeypatch.setattr(server, "now", lambda: clock + 860)
+    assert t.worker("next")["job"]["attempt"] == 3
+
+
+def test_approval_race_and_version(env):
+    t = Team(env)
+    orig = t.source()
+    prev = t.done(orig)
+    v = t.done(prev)
+    t.post("caption/" + prev, 409, previous="Test", caption="Too late")
+    t.post("caption/" + v, previous="Test", caption="OK")
+    when = (datetime.now(TZ) + timedelta(days=2)).strftime("%Y-%m-%dT12:00")
+    args = dict(profile="demo", version=2, confirm=v, when=when, previous="Test")
+    t.post("approve/" + v, 409, **args)
+    args.update(previous="OK")
+    other = Team(env, "admin")
+
+    def approve(c):
+        return c.client.post("/api/approve/" + v, json=args, headers=c.headers).status_code
+
+    with ThreadPoolExecutor(2) as executor:
+        assert sorted(executor.map(approve, [t, other])) == [200, 409]
+    with sqlite3.connect(t.cfg["DB"]) as conn:
+        assert conn.execute("SELECT mode FROM calendar").fetchall() == [("simulation",)]
+    assert t.client.get(urlsplit(t.client.get("/api/media/" + orig).location).path).data == DATA
+    v2 = t.done(t.source())
+    t.post("approve/" + v2, 409, profile="demo", version=1, confirm=v2, when=when, previous="Test")
+
+
+def test_no_subscription_no_ai(env):
+    t = Team(env)
+    t.post("job", id=str(uuid.uuid4()), kind="chat", prompt="test", source=t.source())
+    assert not t.worker("next")["job"]
+    assert not quota.allowed({})
+    facts = dict(
+        limitId="codex",
+        spendControlReached=False,
+        credits=dict(hasCredits=False, balance=0, unlimited=False),
+        primary=dict(usedPercent=10),
+    )
+    assert quota.allowed(dict(ordinaryUsageAllowed=True, rateLimits=facts))
+    facts["credits"]["hasCredits"] = True
+    assert not quota.allowed(dict(ordinaryUsageAllowed=True, rateLimits=facts))
+
+
+def test_isolated_teams(env, tmp_path):
+    t = Team(env)
+    second = make(build(tmp_path / "second", 5942))
+    second.testing = True
+    other = second.test_client()
+    grant = t.post("uploads", profile="demo", name="a.mp4", size=len(DATA))
+    assert other.put(urlsplit(grant["url"]).path, data=DATA).status_code == 403
+    other.set_cookie("studio", t.client.get_cookie("studio").value)
+    assert other.get("/api/state").status_code == 401

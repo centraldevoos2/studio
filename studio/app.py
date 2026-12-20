@@ -1,0 +1,575 @@
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import requests
+from flask import Flask, abort, g, jsonify, redirect, request
+from flask import current_app as app
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash
+
+from . import db, storage
+from .db import one, rows, run
+
+TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def now():
+    return int(time.time())
+
+
+def stamp(at=None):
+    return datetime.fromtimestamp(now() if at is None else at, TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def require(ok, code=400, msg="Confira os dados enviados."):
+    if not ok:
+        abort(code, msg)
+
+
+def text(key, limit=2000, empty=False):
+    value = g.data.get(key)
+    require(
+        isinstance(value, str) and len(value) <= limit and "\x00" not in value and (empty or value.strip())
+    )
+    return value.strip()
+
+
+def audit(event, item="", detail=""):
+    run(
+        "INSERT INTO audit VALUES((SELECT COALESCE(MAX(id),0)+1 FROM audit),?,?,?,?,?)",
+        g.user["login"],
+        event,
+        item,
+        detail,
+        stamp(),
+    )
+
+
+def asset(key):
+    row = one("SELECT * FROM assets WHERE id=?", key)
+    require(row, 404, "Arquivo não encontrado.")
+    return row
+
+
+def describe(a):
+    if not a["version"]:
+        return {k: a[k] for k in ("id", "name", "profile", "stamp")}
+    return dict(
+        id=a["id"],
+        titulo=a["name"],
+        boneco=a["profile"],
+        criado_em=a["stamp"],
+        versao=a["version"],
+        status=a["status"],
+        legenda=a["caption"],
+        studio_parent=a["parent"],
+        studio_family=a["family"],
+        agendado_para=a["slot"],
+    )
+
+
+def account():
+    return dict(user=g.user["login"], role=g.user["role"], setup=False)
+
+
+def before():
+    if not app.config["CLOUD"] and request.host not in (
+        urlsplit(app.config["ORIGIN"]).netloc,
+        "localhost" if app.testing else "",
+    ):
+        abort(403)
+    if not request.path.startswith("/api/"):
+        return
+    if request.method == "OPTIONS":
+        abort(405)
+    request.max_content_length = 65536
+    if request.content_length and request.content_length > 65536:
+        abort(413)
+    g.data = request.get_json() if request.method == "POST" else {}
+    require(isinstance(g.data, dict))
+    if request.path.startswith("/api/machine/"):
+        expected = app.config.get("WORKER")
+        require(
+            expected
+            and hmac.compare_digest(request.headers.get("Authorization", ""), "Bearer " + expected),
+            403,
+        )
+        g.user = dict(login="notebook")
+        return
+    if request.method == "POST":
+        require(
+            request.headers.get("Origin") == app.config["ORIGIN"]
+            and request.headers.get("X-Studio") == "1",
+            403,
+        )
+    if request.endpoint == "login":
+        return
+    g.session = digest(request.cookies.get("studio", ""))
+    g.user = one(
+        "SELECT m.* FROM members m JOIN sessions s ON s.member=m.uid WHERE s.digest=? AND m.active=1 AND s.expires>?",
+        g.session,
+        now(),
+    )
+    require(g.user, 401, "Entre novamente.")
+
+
+def login():
+    user = text("user", 200).lower()
+    password = g.data.get("password")
+    require(isinstance(password, str) and 1 <= len(password) <= 512)
+    if app.config["CLOUD"]:
+        try:
+            result = requests.post(
+                app.config["AUTH_URL"] + "/auth/v1/token?grant_type=password",
+                json=dict(email=user, password=password),
+                headers={"apikey": app.config["AUTH_KEY"]},
+                timeout=7,
+                allow_redirects=False,
+            )
+            require(result.status_code == 200, 401, "Acesso indisponível.")
+            identity = result.json()["user"]
+            require(identity.get("email_confirmed_at") and identity["email"].lower() == user, 403)
+            g.user = one("SELECT * FROM members WHERE uid=? AND active=1", identity["id"])
+        except (requests.RequestException, ValueError, KeyError):
+            abort(503, "Autenticação indisponível.")
+    else:
+        g.user = one("SELECT * FROM members WHERE login=? AND active=1", user)
+        require(
+            g.user and g.user["local_hash"] and check_password_hash(g.user["local_hash"], password),
+            401,
+            "Confira o usuário e a senha.",
+        )
+    require(g.user, 403, "Usuário sem vínculo com esta equipe.")
+    sid = secrets.token_urlsafe(40)
+    run("DELETE FROM sessions WHERE expires<=?", now())
+    run("INSERT INTO sessions VALUES(?,?,?)", digest(sid), g.user["uid"], now() + 3600)
+    run("UPDATE members SET last_login=? WHERE uid=?", stamp(), g.user["uid"])
+    audit("Entrada")
+    resp = jsonify(account())
+    resp.set_cookie(
+        "studio", sid, secure=app.config["CLOUD"], httponly=True, samesite="Strict", max_age=3600
+    )
+    return resp
+
+
+def make(config):
+    root = Path(__file__).resolve().parents[1] / "public"
+    a = Flask(__name__, static_folder=str(root), static_url_path="")
+    a.config.update(config)
+    if (
+        not config.get("PROFILES")
+        or not isinstance(config["PROFILES"], dict)
+        or not all(
+            isinstance(name, str) and name.strip() and re.fullmatch("[a-z0-9_-]{1,64}", key)
+            for key, name in config["PROFILES"].items()
+        )
+    ):
+        raise RuntimeError("Configure os perfis da equipe.")
+    if not a.config["CLOUD"]:
+        if os.getenv("VERCEL") or urlsplit(a.config["ORIGIN"]).hostname != "127.0.0.1":
+            raise RuntimeError("Modo local apenas no notebook.")
+        a.register_blueprint(storage.files)
+    for key in ("WORKER", "MEDIA_SECRET"):
+        if len(a.config.get(key, "")) < 40:
+            raise RuntimeError("Segredo de instalação inválido.")
+    if a.config["WORKER"] == a.config["MEDIA_SECRET"]:
+        raise RuntimeError("Use segredos diferentes.")
+    a.before_request(before)
+    a.after_request(db.finish)
+    a.teardown_request(db.close)
+    a.post("/api/login")(login)
+    a.get("/api/me")(account)
+
+    @a.errorhandler(HTTPException)
+    def failure(exc):
+        return dict(error=exc.description), exc.code
+
+    @a.after_request
+    def headers(res):
+        media = a.config["MEDIA_ORIGIN"]
+        res.headers.update(
+            {
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": f"default-src 'self'; media-src 'self' {media}; connect-src 'self' {media}; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+            }
+        )
+        return res
+
+    @a.get("/")
+    def index():
+        return redirect("/index.html") if config["CLOUD"] else a.send_static_file("index.html")
+
+    @a.post("/api/logout")
+    def logout():
+        run("DELETE FROM sessions WHERE digest=?", g.session)
+        audit("Saída")
+        resp = jsonify({})
+        resp.delete_cookie("studio")
+        return resp
+
+    @a.post("/api/tutorial")
+    def tutorial():
+        action = text("action")
+        require(action in ("completed", "skipped"))
+        run("UPDATE members SET seen=1 WHERE uid=?", g.user["uid"])
+        audit("Tutorial", detail=action)
+        return {}
+
+    @a.get("/api/state")
+    def state():
+        media = rows("SELECT * FROM assets ORDER BY stamp DESC,version DESC")
+        jobs = rows(
+            "SELECT j.*,m.login FROM jobs j JOIN members m ON j.author=m.uid ORDER BY created DESC LIMIT 250"
+        )
+        node = one("SELECT pulse,assisted FROM node WHERE id=1")
+        online = node["pulse"] > now() - 75
+        for j in jobs:
+            if j["stage"] == "Fila" and j["plan"] == "null" and not (online and node["assisted"]):
+                j["answer"] = "Aguardando conexão do editor com IA."
+            for key in ["lease", "meta", "plan"]:
+                j.pop(key)
+            j.update(
+                author=j.pop("login"),
+                stamp=j["created"],
+                next=stamp(j["due"]) if j["stage"] == "Aguardando" else None,
+            )
+        slots = {
+            k: (datetime.now(TZ) + timedelta(days=1)).strftime("%Y-%m-%d 12:00") for k in config["PROFILES"]
+        }
+        return dict(
+            profiles=config["PROFILES"],
+            handles={},
+            slots=slots,
+            guideSeen=bool(g.user["seen"]),
+            clock=stamp()[:16],
+            items=[describe(m) for m in media if m["version"]],
+            uploads=[describe(m) for m in media if not m["version"]],
+            jobs=jobs,
+            online=online,
+            assisted=bool(online and node["assisted"]),
+        )
+
+    @a.get("/api/admin/activity")
+    def activity():
+        require(g.user["role"] == "admin", 403)
+        people = rows("SELECT login,role,last_login,active FROM members ORDER BY login")
+        q = request.args
+        conditions = ["id<?"]
+        args = [q.get("before", type=int) or 2**63 - 1]
+        for f, col in [("user", "actor"), ("event", "event"), ("day", "substr(stamp,1,10)")]:
+            if q.get(f):
+                conditions.append(col + "=?")
+                args.append(q[f])
+        entries = rows(
+            "SELECT * FROM audit WHERE " + " AND ".join(conditions) + " ORDER BY id DESC LIMIT 51", *args
+        )
+        return dict(
+            entries=entries[:50],
+            more=len(entries) > 50,
+            people=people,
+            actors=[i["actor"] for i in rows("SELECT DISTINCT actor FROM audit")],
+            events=[i["event"] for i in rows("SELECT DISTINCT event FROM audit")],
+        )
+
+    @a.post("/api/uploads")
+    def begin():
+        profile = text("profile")
+        name = text("name", 220)
+        require(profile in config["PROFILES"] and name.lower().endswith((".mp4", ".mov")))
+        return storage.upload(
+            g.data.get("size"), kind="source", author=g.user["uid"], name=name, profile=profile
+        )
+
+    @a.post("/api/uploads/finish")
+    def finish():
+        x = storage.read("receipt", text("receipt", 4096))
+        require(x["kind"] == "source" and x["author"] == g.user["uid"], 403)
+        if not one("SELECT id FROM assets WHERE id=?", x["id"]):
+            run(
+                "INSERT INTO assets(id,profile,name,stamp,sha,size_bytes,family,version,caption,status) VALUES(?,?,?,?,?,?,?,0,'','original')",
+                x["id"],
+                x["profile"],
+                x["name"],
+                stamp(),
+                x["sha"],
+                x["size"],
+                x["id"],
+            )
+            audit("Envio", x["id"], x["name"])
+        return dict(id=x["id"])
+
+    @a.get("/api/media/<key>")
+    def media(key):
+        return redirect(
+            storage.url("read", dict(id=asset(key)["id"], download=request.args.get("download") == "1"))
+        )
+
+    @a.post("/api/view/<key>")
+    def view(key):
+        audit("Visualização", asset(key)["id"])
+        return {}
+
+    @a.post("/api/job")
+    def job():
+        key = text("id")
+        require(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", key))
+        kind = text("kind")
+        require(kind in ("edit", "chat"))
+        v = asset(text("source"))
+        prompt = text("prompt", 1900)
+        plan = g.data.get("plan")
+        if plan is not None:
+            require(
+                kind == "edit"
+                and isinstance(plan, dict)
+                and set(plan) <= set(["headline", "modelo", "inicio", "fim", "velocidade", "volume_db"])
+            )
+        params = (g.user["uid"], v["id"], kind, prompt, json.dumps(plan, sort_keys=True))
+        old = one("SELECT author,source,kind,prompt,plan FROM jobs WHERE id=?", key)
+        if old:
+            require(tuple(old.values()) == params, 409)
+            return dict(id=key)
+        if kind == "edit":
+            editable(v)
+        run(
+            "INSERT INTO jobs(id,author,source,kind,prompt,plan,created,stage) VALUES(?,?,?,?,?,?,?,'Fila')",
+            key,
+            *params,
+            stamp(),
+        )
+        audit("Edição" if kind == "edit" else "Sugestão", key)
+        return dict(id=key)
+
+    @a.post("/api/retry/<key>")
+    def retry(key):
+        j = one("SELECT * FROM jobs WHERE id=?", key)
+        require(j and j["stage"] in ("Aguardando", "Pausado"), 409)
+        if j["kind"] == "edit":
+            editable(asset(j["source"]), key)
+        run("UPDATE jobs SET stage='Fila',due=0 WHERE id=?", key)
+        audit("Retomada", key)
+        return {}
+
+    @a.post("/api/<any(caption,approve):action>/<key>")
+    def review(action, key):
+        v = asset(key)
+        require(
+            v["status"] == "revisar" and v["caption"] == g.data.get("previous"),
+            409,
+            "A versão ou a legenda mudou. Atualize a tela.",
+        )
+        editable(v)
+        if action == "caption":
+            run("UPDATE assets SET caption=? WHERE id=?", text("caption", 4000), key)
+            audit("Legenda", key)
+            return {}
+        require(
+            v["caption"]
+            and g.data.get("confirm") == key
+            and g.data.get("version") == v["version"]
+            and text("profile") == v["profile"]
+        )
+        try:
+            slot = datetime.strptime(text("when"), "%Y-%m-%dT%H:%M").replace(tzinfo=TZ)
+        except ValueError:
+            abort(400)
+        require(slot > datetime.now(TZ), 400, "Escolha um horário no futuro.")
+        when = slot.strftime("%Y-%m-%d %H:%M")
+        require(
+            not one(
+                "SELECT asset FROM calendar WHERE profile=? AND (slot=? OR sha=?)",
+                v["profile"],
+                when,
+                v["sha"],
+            ),
+            409,
+            "Horário ou vídeo já reservado.",
+        )
+        run(
+            "INSERT INTO calendar VALUES(?,?,?,?,?,?,?,'simulation')",
+            key,
+            v["family"],
+            v["profile"],
+            when,
+            v["sha"],
+            v["caption"],
+            g.user["uid"],
+        )
+        run("UPDATE assets SET status='aprovado',slot=? WHERE id=?", when, key)
+        audit("Agenda simulada", key, when)
+        return dict(simulation=True)
+
+    machine(a)
+    return a
+
+
+def editable(v, exclude=""):
+    require(not one("SELECT asset FROM calendar WHERE family=?", v["family"]), 409, "Família já agendada.")
+    require(
+        not one(
+            "SELECT id FROM jobs WHERE source IN (SELECT id FROM assets WHERE family=?) AND kind='edit' AND stage IN ('Fila','Editando','Aguardando') AND id<>?",
+            v["family"],
+            exclude,
+        ),
+        409,
+        "Já existe edição em curso.",
+    )
+
+
+def active(key):
+    j = one("SELECT * FROM jobs WHERE id=?", key)
+    require(
+        j
+        and j["stage"] == "Editando"
+        and j["due"] > now()
+        and hmac.compare_digest(j["lease"], digest(request.headers.get("X-Lease", ""))),
+        409,
+        "Reserva expirada.",
+    )
+    return j
+
+
+def machine(a):
+    @a.post("/api/machine/next")
+    def take():
+        run("UPDATE node SET pulse=? WHERE id=1", now())
+        if g.data.get("id"):
+            j = active(text("id"))
+            run("UPDATE jobs SET due=? WHERE id=?", now() + 240, j["id"])
+            return {}
+        if one("SELECT id FROM jobs WHERE stage='Editando' AND due>?", now()):
+            return dict(job=None)
+        run("UPDATE node SET assisted=? WHERE id=1", int(g.data.get("assisted") is True))
+        extra = "" if g.data.get("assisted") is True else " AND plan<>'null'"
+        j = one(
+            "SELECT * FROM jobs WHERE stage IN ('Fila','Editando','Aguardando') AND due<=?"
+            + extra
+            + " ORDER BY created,id LIMIT 1",
+            now(),
+        )
+        if not j:
+            return dict(job=None)
+        token = secrets.token_urlsafe(32)
+        run(
+            "UPDATE jobs SET stage='Editando',attempt=attempt+1,due=?,lease=?,meta=NULL WHERE id=?",
+            now() + 240,
+            digest(token),
+            j["id"],
+        )
+        v = asset(j["source"])
+        audit("Reserva", j["id"])
+        history = rows(
+            "SELECT prompt,answer FROM jobs WHERE source=? AND stage='Pronto' ORDER BY created DESC LIMIT 4",
+            v["id"],
+        )
+        return dict(
+            job=dict(
+                id=j["id"],
+                attempt=j["attempt"] + 1,
+                lease=token,
+                kind=j["kind"],
+                prompt=j["prompt"],
+                plan=json.loads(j["plan"]),
+                profile=v["profile"],
+                source=v["id"],
+                sha=v["sha"],
+                title=v["name"],
+                caption=v["caption"],
+                history=history[::-1],
+            )
+        )
+
+    @a.post("/api/machine/source/<key>")
+    def source(key):
+        j = active(key)
+        return dict(url=storage.url("read", dict(id=j["source"])))
+
+    @a.post("/api/machine/status/<key>")
+    def status(key):
+        j = active(key)
+        answer = text("answer")
+        if g.data.get("error"):
+            stage = "Pausado" if g.data.get("manual") else "Aguardando"
+            due = now() + 60 * [2, 10, 30, 120][min(j["attempt"] - 1, 3)]
+            run("UPDATE jobs SET stage=?,answer=?,due=?,lease=NULL WHERE id=?", stage, answer, due, key)
+            audit(stage, key)
+            return {}
+        if j["kind"] == "chat":
+            run("UPDATE jobs SET stage='Pronto',answer=?,lease=NULL WHERE id=?", answer, key)
+            audit("Sugestão pronta", key)
+            return {}
+        meta = dict(title=text("title", 140), caption=text("caption", 4000, True), answer=answer)
+        run("UPDATE jobs SET meta=? WHERE id=?", json.dumps(meta), key)
+        return storage.upload(g.data.get("size"), kind="output", job=key, reservation=j["lease"])
+
+    @a.post("/api/machine/finish/<key>")
+    def done(key):
+        j = active(key)
+        x = storage.read("receipt", text("receipt", 4096))
+        require(
+            j["meta"] and x["kind"] == "output" and x["job"] == key and x["reservation"] == j["lease"], 409
+        )
+        meta = json.loads(j["meta"])
+        v = asset(j["source"])
+        version = one("SELECT max(version) AS v FROM assets WHERE family=?", v["family"])["v"] + 1
+        run("UPDATE assets SET status='arquivado' WHERE family=? AND status='revisar'", v["family"])
+        run(
+            "INSERT INTO assets(id,profile,name,stamp,sha,size_bytes,parent,family,version,caption,status) VALUES(?,?,?,?,?,?,?,?,?,?,'revisar')",
+            x["id"],
+            v["profile"],
+            meta["title"],
+            stamp(),
+            x["sha"],
+            x["size"],
+            v["id"],
+            v["family"],
+            version,
+            meta["caption"],
+        )
+        run(
+            "UPDATE jobs SET stage='Pronto',answer=?,result=?,lease=NULL,meta=NULL WHERE id=?",
+            meta["answer"],
+            x["id"],
+            key,
+        )
+        audit("Versão pronta", x["id"])
+        return dict(id=x["id"])
+
+
+def origin(key):
+    value = os.environ[key]
+    parsed = urlsplit(value)
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", value) or not parsed.hostname:
+        raise RuntimeError("Endereço HTTPS inválido.")
+    return value
+
+
+def cloud():
+    return make(
+        dict(
+            CLOUD=True,
+            ORIGIN=origin("STUDIO_ORIGIN"),
+            AUTH_URL=origin("SUPABASE_URL"),
+            AUTH_KEY=os.environ["SUPABASE_PUBLISHABLE_KEY"],
+            DATABASE_URL=os.environ["STUDIO_DATABASE_URL"],
+            MEDIA_ORIGIN=origin("STUDIO_MEDIA_ORIGIN"),
+            MEDIA_SECRET=os.environ["STUDIO_MEDIA_SECRET"],
+            WORKER=os.environ["STUDIO_WORKER"],
+            PROFILES=json.loads(os.environ["STUDIO_PROFILES"]),
+        )
+    )

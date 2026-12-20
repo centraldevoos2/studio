@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#09090b">
+<title>Studio · Edição</title>
+<link rel="stylesheet" href="screen.css">
+
+<script defer src="main.js"></script>
+</head>
+<body>
+<main id="access">
+<section class="auth">
+<div class="brand"><span aria-hidden="true" style="color:#d7b877">▶</span><b>Studio</b></div>
+<form id="signin">
+<small>ÁREA DA EQUIPE</small>
+<h1>Entrar no Studio</h1>
+<p>Use o acesso da sua equipe para revisar e editar vídeos.</p>
+<label>Usuário<input placeholder="Usuário ou e-mail" name="user" autocomplete="username" autocapitalize="none" required></label>
+<label>Senha<input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit" class="primary">Entrar <span>→</span></button>
+</form>
+
+<footer>Studio &nbsp; / &nbsp; Produção audiovisual</footer>
+</section>
+<section class="cover" aria-hidden="true">
+<div class="flight">EDIÇÃO <i></i> STUDIO</div>
+<svg viewBox="0 0 600 560"><g fill="none" stroke="currentColor" stroke-width="1"><circle cx="295" cy="280" r="236"/><circle cx="295" cy="280" r="207" stroke-dasharray="1 7" stroke-width="8"/><path d="M0 280H600M295 0V560" stroke-dasharray="4 6"/><ellipse cx="295" cy="280" rx="111" ry="236"/><ellipse cx="295" cy="280" rx="236" ry="85"/></g><path fill="#d7b877" d="M30 390 568 85 344 511 270 328 30 390Z"/><path fill="#936f33" d="m270 328 298-243-310 326z"/><path fill="#fcf8eb" d="m30 390 538-305-335 237z"/></svg>
+<div>Da primeira ideia ao corte final.</div></section>
+</main>
+<div id="workspace" hidden>
+<header><div class="brand"><span aria-hidden="true" style="color:#d7b877">▶</span><b>Studio</b></div>
+<div class="row"><span id="online"></span><button id="account"></button></div></header>
+<div class="shell">
+<aside><label id="mobileNav">Ir para<select id="navigate"></select></label><nav id="nav"></nav><div class="note">EDIÇÃO<br><span>Horário de Brasília</span></div></aside>
+<main class="desk">
+<section class="row between"><div><small id="section">VÍDEOS</small><h1 id="title"></h1></div><div class="row actions"><button id="upload">↑ Enviar vídeo</button><button id="create" class="primary">＋ Criar vídeo</button></div></section>
+<p class="quiet">Ambiente isolado · A agenda é de teste e nenhuma postagem será enviada.</p><div id="summary"></div>
+<section id="team" hidden>
+<div id="people"></div>
+<form id="historyFilters">
+<label>Usuário<select id="actor" name="user"></select></label>
+<label>Ação<select id="event" name="event"></select></label>
+<label>Data<input type="date" name="day"></label>
+<button type="submit">Atualizar</button><button type="reset">Limpar</button>
+</form>
+<div id="activity" aria-live="polite"></div>
+<button id="more" hidden>Ver mais registros</button>
+</section>
+<div class="row filters"><select id="profile" aria-label="Filtrar por perfil"></select><input id="find" type="search" placeholder="Buscar vídeo" aria-label="Buscar vídeo"><span id="total"></span></div>
+<div id="content"></div>
+</main></div></div>
+<dialog id="modal"><div class="bar"><b id="heading"></b><button id="close" aria-label="Fechar">×</button></div><div id="body"></div></dialog>
+<div role="status" id="toast" hidden></div>
+</body></html>
