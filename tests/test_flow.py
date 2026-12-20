@@ -3,6 +3,7 @@ import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -262,3 +263,55 @@ def test_media_binding(tmp_path):
         )
         with pytest.raises(ValueError):
             notebook.start_media(link, path)
+
+
+def test_storage_quota_and_download(env):
+    app, cfg, _ = env
+    app.config["MEDIA_MAX_BYTES"] = len(DATA)
+    client = Team(env)
+    key = client.source()
+    grant = client.post("uploads", name="other.mp4", profile="demo", size=len(DATA))
+    assert client.client.put(urlsplit(grant["url"]).path, data=DATA).status_code == 507
+    path = urlsplit(client.client.get("/api/media/" + key).location).path
+    partial = client.client.get(path, headers={"Range": "bytes=1-6"})
+    assert partial.status_code == 206 and partial.data == DATA[1:7]
+    assert client.client.get(path).data == DATA
+    assert len(list(Path(cfg["MEDIA_ROOT"]).iterdir())) == 1
+
+
+def test_media_path_and_source(env, monkeypatch, tmp_path):
+    from studio.app import origin
+    from worker.notebook import Connection
+
+    url = "https://storage.example/studio-media/v1"
+    monkeypatch.setenv("STUDIO_MEDIA_ORIGIN", url)
+    assert origin("STUDIO_MEDIA_ORIGIN") == url
+    Connection("https://app.example", url, "example")
+    with pytest.raises(ValueError):
+        Connection("https://app.example", url + "/other", "example")
+    app, _, _ = env
+    assert app.test_client().get("/api/source").status_code == 401
+    team = Team(env)
+    monkeypatch.setattr("studio.app.__file__", str(tmp_path / "app.py"))
+    assert team.client.get("/api/source").status_code == 404
+    (tmp_path / "release.zip").write_bytes(b"code-only")
+    archive = team.client.get("/api/source")
+    assert archive.data == b"code-only"
+    assert archive.mimetype == "application/zip"
+    assert "attachment" in archive.headers["Content-Disposition"]
+
+
+def test_video_over_function_body_limit(env):
+    client = Team(env)
+    data = DATA + b"x" * (6 * 1024**2)
+    grant = client.post("uploads", profile="demo", name="six.mp4", size=len(data))
+    url = urlsplit(grant["url"]).path
+    r = client.client.put(url, data=data, content_type="application/octet-stream")
+    assert r.status_code == 200
+    asset = client.post("uploads/finish", **r.json)
+    path = urlsplit(client.client.get("/api/media/" + asset["id"] + "?download=1").location).path
+    media = client.client.get(path)
+    assert media.data == data
+    assert "attachment" in media.headers["Content-Disposition"]
+    assert client.client.get(url).status_code == 403
+    assert client.client.get(path + "a").status_code == 403

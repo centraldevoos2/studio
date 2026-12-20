@@ -1,0 +1,11 @@
+    route /studio-media/v1/files/* {
+        uri strip_prefix /studio-media/v1
+        reverse_proxy 127.0.0.1:15942 {
+            header_up -Cookie
+            header_up -Authorization
+            transport http {
+                read_timeout 15m
+                write_timeout 15m
+            }
+        }
+    }

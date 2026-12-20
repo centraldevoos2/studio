@@ -24,3 +24,7 @@
 !/docs/*.md
 !/pyproject.toml
 !/app.py
+!/ops/
+!/ops/studio-media.service
+!/ops/media.caddy
+!/ops/requirements.txt

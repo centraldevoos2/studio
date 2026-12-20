@@ -9,3 +9,4 @@ supabase/
 *.mp4
 *.mov
 pyproject.toml
+ops/

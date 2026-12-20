@@ -10,6 +10,7 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 
 from studio.app import make
 from studio.local import build, member
+from studio.storage import storage_app
 from worker import notebook
 
 
@@ -26,11 +27,17 @@ def test_render_in_browser(tmp_path, monkeypatch):
     app = make(cfg)
     server = make_server("127.0.0.1", 0, app, threaded=True, request_handler=Quiet)
     origin = "http://127.0.0.1:" + str(server.server_port)
-    app.config.update(ORIGIN=origin, MEDIA_ORIGIN=origin)
+    monkeypatch.setenv("STUDIO_ORIGIN", origin)
+    monkeypatch.setenv("STUDIO_MEDIA_SECRET", cfg["MEDIA_SECRET"])
+    monkeypatch.setenv("STUDIO_MEDIA_ROOT", str(tmp_path / "media"))
+    store = make_server("127.0.0.1", 0, storage_app(), threaded=True, request_handler=Quiet)
+    remote = "http://127.0.0.1:" + str(store.server_port)
+    threading.Thread(target=store.serve_forever, daemon=True).start()
+    app.config.update(ORIGIN=origin, MEDIA_ORIGIN=remote)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(notebook.quota, "ask", lambda *_: pytest.fail("Unexpected model call"))
-    notebook.setup(notebook.Connection(origin, origin, cfg["WORKER"]), tmp_path / "agent")
+    notebook.setup(notebook.Connection(origin, remote, cfg["WORKER"]), tmp_path / "agent")
     media = tmp_path / "test.mp4"
     subprocess.run(
         [
@@ -65,7 +72,9 @@ def test_render_in_browser(tmp_path, monkeypatch):
             page.route(
                 "**/*",
                 lambda route: (
-                    route.continue_() if route.request.url.startswith(origin + "/") else route.abort()
+                    route.continue_()
+                    if route.request.url.startswith((origin + "/", remote + "/"))
+                    else route.abort()
                 ),
             )
             page.goto(origin)
@@ -85,6 +94,16 @@ def test_render_in_browser(tmp_path, monkeypatch):
             page.set_viewport_size(dict(width=1366, height=900))
             page.reload()
             page.click(".card")
+            page.locator("video.player").evaluate("""v=>new Promise((resolve,reject)=>{
+                if(v.readyState >= 1) return resolve()
+                v.addEventListener('loadedmetadata',()=>resolve(),{once:true})
+                v.addEventListener('error',()=>reject(new Error('video error')),{once:true})
+                setTimeout(()=>reject(new Error('media timeout')),5000)
+            })""")
+            assert abs(page.locator("video.player").evaluate("(v)=>v.duration") - 3) < 0.18
+            with page.expect_download() as dl:
+                page.locator("a[download], a[href*='download=1']").filter(has_text="Baixar vídeo").click()
+            assert dl.value.path().stat().st_size > 1024
             page.click('[data-tab="Legenda"]')
             page.fill("[name=caption]", "Legenda de teste")
             page.click("#legend button")
@@ -105,5 +124,7 @@ def test_render_in_browser(tmp_path, monkeypatch):
             sha == hashlib.sha256(v.read_bytes()).hexdigest() for v in (tmp_path / "media").iterdir()
         )
     finally:
+        store.shutdown()
+        store.server_close()
         server.shutdown()
         server.server_close()

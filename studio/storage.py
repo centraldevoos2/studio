@@ -2,7 +2,9 @@
 
 import hashlib
 import os
+import shutil
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -12,6 +14,29 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 files = Blueprint("files", __name__)
 LIMIT = 290 * 1024**2
+_reservation = threading.Lock()
+
+
+def reserve(root, output, size):
+    """Count active uploads too. A single storage process owns this directory."""
+    maximum = app.config.get("MEDIA_MAX_BYTES", 0)
+    floor = app.config.get("MEDIA_MIN_FREE_BYTES", 0)
+    if not maximum and not floor:
+        return True
+    with _reservation:
+        used = 0
+        for path in root.iterdir():
+            try:
+                used += path.stat().st_size
+            except FileNotFoundError:
+                continue
+        if (maximum and used + size > maximum) or shutil.disk_usage(root).free < floor + size:
+            return False
+        if hasattr(os, "posix_fallocate"):
+            os.posix_fallocate(output.fileno(), 0, size)
+        else:
+            output.truncate(size)
+        return True
 
 
 def signer(purpose):
@@ -70,10 +95,14 @@ def transfer(ticket):
     if request.content_length != item["size"] or request.content_length > LIMIT:
         abort(400)
     target = root / item["id"]
+    if target.exists():
+        abort(409)
     digest = hashlib.sha256()
     fd, tmp = tempfile.mkstemp(dir=root)
     try:
         with os.fdopen(fd, "wb") as output:
+            if not reserve(root, output, item["size"]):
+                return {"error": "Sem espaço para este vídeo. O acervo foi preservado."}, 507
             while chunk := request.stream.read(1024 * 1024):
                 if output.tell() == 0 and chunk[4:8] != b"ftyp":
                     abort(400, "Use um vídeo MP4 ou MOV com cabeçalho ftyp.")
@@ -101,8 +130,12 @@ def storage_app():
         MEDIA_SECRET=os.environ["STUDIO_MEDIA_SECRET"],
         MEDIA_ROOT=os.environ["STUDIO_MEDIA_ROOT"],
         MAX_CONTENT_LENGTH=LIMIT,
+        MEDIA_MAX_BYTES=int(os.getenv("STUDIO_MEDIA_MAX_BYTES", "0")),
+        MEDIA_MIN_FREE_BYTES=int(os.getenv("STUDIO_MEDIA_MIN_FREE_BYTES", "0")),
     )
     if len(service.config["MEDIA_SECRET"]) < 40 or not Path(service.config["MEDIA_ROOT"]).is_absolute():
         raise RuntimeError("Configure um segredo privado e um diretório absoluto.")
+    if min(service.config["MEDIA_MAX_BYTES"], service.config["MEDIA_MIN_FREE_BYTES"]) < 0:
+        raise RuntimeError("Limite inválido.")
     service.register_blueprint(files)
     return service

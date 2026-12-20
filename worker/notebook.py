@@ -272,7 +272,9 @@ class Connection:
                 not u.hostname
                 or u.username
                 or u.password
-                or u.path
+                or (
+                    u.path and not (value == media and u.scheme == "https" and u.path == "/studio-media/v1")
+                )
                 or u.query
                 or u.fragment
                 or not (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1"))

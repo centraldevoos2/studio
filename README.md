@@ -48,3 +48,7 @@ node --check public/main.js
 O teste de navegador usa perfil temporário, servidor local e clipe sintético. É ignorado se Playwright não estiver instalado. Os testes não chamam o modelo nem redes sociais.
 
 Veja [a configuração da prévia remota](docs/preview.md). O código deste Studio está sob a [licença MIT](LICENSE). Não inclui contas, vídeos, arquivos de clientes ou credenciais de serviços externos.
+
+## Usar de outros computadores
+
+O [modo de mídia compartilhada](docs/remote.md) separa o servidor de arquivos, o painel e o processo de edição. Os editores precisam somente de um navegador com acesso ao painel. A edição e a assinatura continuam no computador vinculado. Clonar o código não concede acesso a nenhuma instalação existente.

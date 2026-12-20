@@ -1,0 +1,37 @@
+[Unit]
+Description=Studio shared video files
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=studio-media
+StateDirectoryMode=0700
+WorkingDirectory=/opt/studio-media/current
+EnvironmentFile=/etc/studio-media.env
+Environment=STUDIO_MEDIA_ROOT=/var/lib/studio-media
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=STUDIO_MEDIA_MAX_BYTES=4000000000
+Environment=STUDIO_MEDIA_MIN_FREE_BYTES=10737418240
+ExecStart=/opt/studio-media/venv/bin/gunicorn --bind 127.0.0.1:15942 --workers 1 --worker-class gthread --threads 4 --timeout 900 --limit-request-line 8190 --no-sendfile studio.storage:storage_app()
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+CapabilityBoundingSet=
+MemoryMax=384M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

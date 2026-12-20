@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import Flask, abort, g, jsonify, redirect, request
+from flask import Flask, abort, g, jsonify, redirect, request, send_file
 from flask import current_app as app
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
@@ -232,7 +232,8 @@ def make(config):
 
     @a.after_request
     def headers(res):
-        media = a.config["MEDIA_ORIGIN"]
+        parsed_media = urlsplit(a.config["MEDIA_ORIGIN"])
+        media = f"{parsed_media.scheme}://{parsed_media.netloc}"
         res.headers.update(
             {
                 "Cache-Control": "private, no-store",
@@ -246,6 +247,18 @@ def make(config):
     @a.get("/")
     def index():
         return redirect("/index.html") if config["CLOUD"] else a.send_static_file("index.html")
+
+    @a.get("/api/source")
+    def source_code():
+        archive = Path(__file__).with_name("release.zip")
+        require(archive.is_file(), 404, "Esta instalação não inclui o pacote de código.")
+        return send_file(
+            archive,
+            as_attachment=True,
+            download_name="studio-source.zip",
+            mimetype="application/zip",
+            conditional=True,
+        )
 
     @a.post("/api/logout")
     def logout():
@@ -289,6 +302,8 @@ def make(config):
             handles={},
             slots=slots,
             guideSeen=bool(g.user["seen"]),
+            sourceAvailable=Path(__file__).with_name("release.zip").is_file(),
+            remoteMedia=config["MEDIA_ORIGIN"].startswith("https://"),
             clock=stamp()[:16],
             items=[describe(m) for m in media if m["version"]],
             uploads=[describe(m) for m in media if not m["version"]],
@@ -592,6 +607,9 @@ def origin(key):
     value = os.environ[key]
     if key == "STUDIO_MEDIA_ORIGIN" and value == "http://127.0.0.1:5942":
         return value
+    if key == "STUDIO_MEDIA_ORIGIN" and value.endswith("/studio-media/v1"):
+        if re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?/studio-media/v1", value):
+            return value
     parsed = urlsplit(value)
     if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", value) or not parsed.hostname:
         raise RuntimeError("Endereço HTTPS inválido.")

@@ -121,6 +121,10 @@ function nav(){
   $('nav').innerHTML=Object.entries(views).map(([k,[name,path]])=>`<button data-view="${k}" class="${view===k?'selected':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>${name}</button>`).join('')
   $('nav').insertAdjacentHTML('beforeend','<button type="button" id="showTour"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 1 1 5 2.2c-1 .7-2 .9-2 2.3M12 16v2"/></svg>Como usar o Studio</button>')
   $('showTour').onclick=tutorial
+  $('sourceCode').hidden=!state.sourceAvailable
+  $('installInfo').textContent=state.remoteMedia
+    ? 'Vídeos compartilhados · Edição no notebook · A agenda simula publicações.'
+    : 'Mídia local · A agenda simula publicações.'
   $('title').textContent=views[view][0]
   const audit=view==='audit'
   $('section').textContent=audit?'ADMINISTRAÇÃO':'VÍDEOS'
@@ -229,6 +233,7 @@ $('upload').onclick=()=>{
       xhr.upload.onprogress=e=>progress.value=100*e.loaded/e.total
       xhr.onload=()=>xhr.response?.receipt?resolve(xhr.response.receipt):reject(Error(xhr.response?.error||'Arquivo não aceito.'))
       xhr.onerror=()=>reject(Error('Envio interrompido. Tente novamente.'))
+      xhr.setRequestHeader('Content-Type','application/octet-stream')
       xhr.send(d.file)
     })
     const result=await api('uploads/finish',{receipt})
