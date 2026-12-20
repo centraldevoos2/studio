@@ -16,7 +16,7 @@ from flask import current_app as app
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
-from . import bucket, db, storage
+from . import bucket, db, official, storage
 from .db import one, rows, run
 
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -194,6 +194,15 @@ def make(config):
     root = Path(__file__).resolve().parents[1] / "public"
     a = Flask(__name__, static_folder=str(root), static_url_path="")
     a.config.update(config)
+    link = config.get("CATALOG")
+    if link is not None and (
+        not isinstance(link, dict)
+        or not config.get("BUCKET_LOGIN")
+        or not re.fullmatch("https://[a-zA-Z0-9.-]+", link.get("origin", ""))
+        or len(link.get("key", "")) < 48
+        or (link.get("approval") and not link["approval"].startswith("scrypt:"))
+    ):
+        raise RuntimeError("Confira o vínculo do catálogo.")
     if config.get("BUCKET_LOGIN") is not None:
         credentials = config["BUCKET_LOGIN"]
         if (
@@ -245,6 +254,8 @@ def make(config):
     def headers(res):
         parsed_media = urlsplit(a.config["MEDIA_ORIGIN"])
         media = f"{parsed_media.scheme}://{parsed_media.netloc}"
+        if a.config.get("CATALOG"):
+            media += " " + a.config["CATALOG"]["origin"]
         res.headers.update(
             {
                 "Cache-Control": "private, no-store",
@@ -308,7 +319,7 @@ def make(config):
         slots = {
             k: (datetime.now(TZ) + timedelta(days=1)).strftime("%Y-%m-%d 12:00") for k in config["PROFILES"]
         }
-        return dict(
+        result = dict(
             profiles=config["PROFILES"],
             handles={},
             slots=slots,
@@ -326,9 +337,16 @@ def make(config):
             assisted=bool(online and node["assisted"]),
         )
 
+        return official.merged(result)
+
     @a.get("/api/admin/activity")
     def activity():
         require(g.user["role"] == "admin", 403)
+        if official.enabled() and request.args.get("origin") == "catalog":
+            return official.call(
+                "admin/activity",
+                params={k: request.args.get(k, "") for k in ("user", "event", "before", "day")},
+            )
         people = rows("SELECT login,role,last_login,active FROM members ORDER BY login")
         if app.config.get("SHARED_ACCESS"):
             people = [
@@ -423,6 +441,8 @@ def make(config):
 
     @a.get("/api/media/<key>")
     def media(key):
+        if official.remote(key):
+            return official.media(key)
         if config.get("BUCKET_LOGIN"):
             v = asset(key)
             download = request.args.get("download") == "1"
@@ -439,6 +459,8 @@ def make(config):
 
     @a.post("/api/view/<key>")
     def view(key):
+        if official.remote(key):
+            return official.call("view/" + key, {})
         audit("Visualização", asset(key)["id"])
         return {}
 
@@ -447,6 +469,9 @@ def make(config):
         key = text("id")
         require(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", key))
         kind = text("kind")
+        if official.enabled() and (kind == "create" or official.remote(g.data.get("source"))):
+            require(kind in ("create", "chat", "edit"))
+            return official.call("job", g.data)
         require(kind in ("edit", "chat"))
         v = asset(text("source"))
         prompt = text("prompt", 1900)
@@ -475,6 +500,9 @@ def make(config):
 
     @a.post("/api/retry/<key>")
     def retry(key):
+        if official.enabled() and g.data.get("catalog") is True:
+            require(re.fullmatch("[a-f0-9-]{32,40}", key))
+            return official.call("retry/" + key, {})
         j = one("SELECT * FROM jobs WHERE id=?", key)
         require(j and j["stage"] in ("Aguardando", "Pausado"), 409)
         if j["kind"] == "edit":
@@ -483,8 +511,23 @@ def make(config):
         audit("Retomada", key)
         return {}
 
+    @a.post("/api/prepare/<key>")
+    def prepare(key):
+        require(official.enabled(), 404)
+        v = asset(key)
+        require(
+            not one("SELECT id FROM jobs WHERE source=? AND stage NOT IN ('Pronto','Pausado')", key), 409
+        )
+        result = official.prepare(v)
+        audit("Preparou revisão", key, result["id"])
+        return result
+
     @a.post("/api/<any(caption,approve):action>/<key>")
     def review(action, key):
+        if official.remote(key):
+            return official.review(action, key)
+        if official.enabled() and action == "approve":
+            abort(409, "Primeiro envie a versão para a revisão oficial.")
         v = asset(key)
         require(
             v["status"] == "revisar" and v["caption"] == g.data.get("previous"),
@@ -688,6 +731,7 @@ def cloud():
     return make(
         dict(
             CLOUD=True,
+            CATALOG=json.loads(os.environ.get("STUDIO_CATALOG", "null")),
             BUCKET_MAX_BYTES=int(os.environ.get("STUDIO_BUCKET_MAX_BYTES", "950000000")),
             BUCKET_LOGIN=json.loads(os.environ.get("STUDIO_BUCKET_LOGIN", "null")),
             SHARED_ACCESS=json.loads(os.environ.get("STUDIO_SHARED_ACCESS", "null")),

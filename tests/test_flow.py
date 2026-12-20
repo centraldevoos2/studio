@@ -315,3 +315,63 @@ def test_video_over_function_body_limit(env):
     assert "attachment" in media.headers["Content-Disposition"]
     assert client.client.get(url).status_code == 403
     assert client.client.get(path + "a").status_code == 403
+
+
+def test_linked_catalog(env, monkeypatch):
+    from werkzeug.security import generate_password_hash
+
+    from studio import official
+
+    app, cfg, _ = env
+    client = Team(env, "admin")
+    secret = secrets.token_hex(32)
+    password = secrets.token_hex(10)
+    app.config["CATALOG"] = {
+        "key": secret,
+        "origin": "https://example.org",
+        "approval": generate_password_hash(password),
+    }
+    catalog_id = "a-" + "b" * 10
+    assert client.client.get("/api/media/" + catalog_id).location.startswith(
+        "https://example.org/media/" + catalog_id + "?t="
+    )
+    calls = []
+
+    def dispatch(path, body=None, params=None):
+        if path == "state":
+            return dict(
+                items=[
+                    dict(
+                        id=catalog_id,
+                        boneco="demo",
+                        criado_em="2026-01-10",
+                        status="aprovado",
+                        agendado_para="2026-01-11 10:00",
+                    )
+                ],
+                jobs=[],
+                uploads=[],
+                profiles=cfg["PROFILES"],
+                slots={},
+                handles={},
+                online=True,
+                recovery=[],
+                clock="2026-01-11 10:01",
+            )
+        calls.append((path, body))
+        return {"ok": True}
+
+    monkeypatch.setattr(official, "call", dispatch)
+    st = client.client.get("/api/state").json
+    assert st["official"] and st["archiveOnline"] and st["items"][0]["pendingCheck"]
+    client.post("approve/" + catalog_id, code=403, live=True, approvalPassword="wrong")
+    client.post("approve/" + catalog_id, code=409, approvalPassword=password)
+    client.post("approve/" + "c" * 32, code=409, live=True, approvalPassword=password)
+    assert not calls
+    client.post("approve/" + catalog_id, live=True, approvalPassword=password)
+    assert calls == [("approve/" + catalog_id, {"live": True})]
+    client.post("job", id=str(uuid.uuid4()), kind="edit", source=catalog_id, prompt="ajuste")
+    assert calls[-1][0] == "job"
+    assert client.worker("next")["job"] is None
+    client.post("logout")
+    assert client.client.get("/api/media/" + catalog_id).status_code == 401

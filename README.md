@@ -9,6 +9,8 @@ Painel de edição de vídeos com processamento no computador da equipe. Esta pr
 - [Configurar a hospedagem e o banco](docs/preview.md)
 - [Receber vídeos de outros computadores](docs/storage.md)
 
+- [Integrar um catálogo e um publicador existentes](docs/catalogo.md)
+
 ## Acesso remoto
 
 Para usar a nuvem privada sem abrir uma porta no computador, siga o [guia do Supabase Storage](docs/storage.md). O painel recebe pedidos mesmo quando o notebook está desligado. O processamento retoma quando o editor local volta a executar.
@@ -32,7 +34,7 @@ Defina senhas exclusivas com pelo menos 12 caracteres. Em um segundo terminal na
 & ../studio-env/Scripts/python.exe -m worker.notebook
 ```
 
-Abra [o painel local](http://127.0.0.1:5941), envie um MP4, abra **Ajustes**, selecione a velocidade e clique em **Gerar nova versão**. Compare com o original, salve a legenda e simule uma data futura. A agenda usa o horário de Brasília. Nenhum processo lê a agenda para publicar.
+Abra [o painel local](http://127.0.0.1:5941), envie um MP4, abra **Ajustes**, selecione a velocidade e clique em **Gerar nova versão**. Compare com o original, salve a legenda e simule uma data futura. A agenda local usa o horário de Brasília. No modo independente, nenhum processo lê a agenda para publicar.
 
 O administrador pode consultar o histórico. Editores têm acesso a todas as ferramentas de edição. Arquivos, banco SQLite e segredos locais ficam em `~/.studio-local`. Proteja essa pasta e mantenha o FFmpeg atualizado.
 

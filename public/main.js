@@ -86,7 +86,12 @@ function tutorial(){
   let step=0
   const owner=me
   const render=()=>{
-    const [section,num,title,lesson,tip]=lessons[step]
+    let [section,num,title,lesson,tip]=lessons[step]
+    if(state.official&&step===1)tip='Em Criar vídeo, envie o tema ao editor do notebook. Cada versão volta para revisão.'
+    if(state.official&&step===4){
+      lesson='Revise imagem, voz e legenda. Se a versão veio de Envios, prepare-a para revisão. Em <b>Aprovar</b>, confira o perfil e o horário de Brasília.'
+      tip='Aprovar e agendar libera a publicação real. Em caso de envio em verificação, aguarde a conferência e não repita o pedido.'
+    }
     const end=step===lessons.length-1
     tour.innerHTML=`<div class="tourHead"><span>GUIA DO STUDIO</span><button id="skipTour">Pular guia</button></div>
     <div class="tourBody" aria-live="polite" aria-atomic="true">
@@ -125,6 +130,8 @@ function nav(){
   $('installInfo').textContent=state.remoteMedia
     ? (state.partSize?'Acervo · '+Math.ceil(state.storageUsed/1e6)+' de '+Math.floor(state.storageLimit/1e6)+' MB':'Vídeos compartilhados')+' · Edição no notebook · A agenda simula publicações.'
     : 'Mídia local · A agenda simula publicações.'
+  $('historyOrigin').hidden=!state.official
+  if(state.official)$('installInfo').textContent='Agenda oficial · Horários de Brasília · Envios na nuvem '+Math.ceil(state.storageUsed/1e6)+' de '+Math.floor(state.storageLimit/1e6)+' MB'
   $('title').textContent=views[view][0]
   const audit=view==='audit'
   $('section').textContent=audit?'ADMINISTRAÇÃO':'VÍDEOS'
@@ -147,14 +154,14 @@ $('summary').onclick=$('nav').onclick=e=>{let b=e.target.closest('[data-view]');
 function date(s){
   return s?`${s.slice(8,10)}/${s.slice(5,7)} · ${s.slice(11,16)}`:'Sem data'
 }
-function item(id){return [...state.items,...state.uploads].find(x=>x.id===id)}
+function item(id){return [...state.items,...state.uploads,...(state.samples||[])].find(x=>x.id===id)}
 const badge={revisar:'Revisão',postado:'Publicado',arquivado:'Arquivo',aprovado:'Aprovado'}
 const label=v=>v.titulo||v.name||v.title||v.prompt
-function profile(v){return state.profiles[v.boneco||v.profile]}
+function profile(v){return state.profiles[v.boneco||v.profile]||"Amostra"}
 function card(v){
   const when=v.status==='aprovado'?v.agendado_para:v.postado_em||v.criado_em||v.stamp
   return `<button class="card" data-open="${esc(v.id)}"><span class="poster"><video playsinline muted preload="none" data-key="${esc(v.id)}"></video>
-  <span class="status ${v.status==='postado'?'done':''}">${badge[v.status]||'Original'}</span><span class="play">▶</span></span>
+  <span class="status ${v.status==='postado'?'done':''}">${v.sample?'Amostra':v.pendingCheck?'Verificar envio':badge[v.status]||'Original'}</span><span class="play">▶</span></span>
   <span class="info"><span>${esc(profile(v))} · ${v.versao?'V'+v.versao:'Envio'}</span><strong>${esc(label(v))}</strong><span class="meta">${date(when)}</span></span></button>`
 }
 const queueJobs=()=>[...state.jobs,...(state.recovery||[])]
@@ -179,7 +186,7 @@ function paint(){
   }
   renderSummary()
   const filter=$('profile').value,q=$('find').value.toLowerCase()
-  let list=(view==='queue'?queueJobs():view==='files'?state.uploads:state.items).filter(v=>
+  let list=(view==='queue'?queueJobs():view==='files'?state.uploads.concat(state.samples||[]):state.items).filter(v=>
     (filter==='all'||(v.boneco||v.profile)===filter)&&(label(v)+' '+profile(v)).toLowerCase().includes(q))
   if(view==='review')list=list.filter(forReview)
   if(view==='live')list=list.filter(v=>v.status==='postado')
@@ -191,7 +198,7 @@ function paint(){
   observer.disconnect()
   $('total').textContent=list.length+(list.length===1?' item':' itens')
   $('content').innerHTML=list.length?(view==='queue'?list.map(job).join(''):`<section class="grid">${list.map(card).join('')}</section>`):
-    `<div class="empty"><h2>${view==='agenda'?'Nenhum vídeo agendado':'Nenhum item aqui'}</h2><p>${view==='agenda'?'Aprove uma versão para testar o calendário.':'Envie um vídeo, crie um pedido ou ajuste os filtros.'}</p></div>`
+    `<div class="empty"><h2>${view==='agenda'?'Nenhum vídeo agendado':'Nenhum item aqui'}</h2><p>${view==='agenda'?(state.official?'As aprovações vão aparecer aqui.':'Aprove uma versão para testar o calendário.'):'Envie um vídeo, crie um pedido ou ajuste os filtros.'}</p></div>`
   document.querySelectorAll('[data-key]').forEach(v=>observer.observe(v))
 }
 $('find').oninput=paint;$('profile').onchange=paint
@@ -204,6 +211,10 @@ async function refresh(first=false){
     if(first||!$('profile').options.length){$('profile').innerHTML=options('Todos os perfis');nav()}
     $('online').textContent=state.online?(state.assisted?'Editor e IA conectados':'Ajustes locais conectados'):'Editor desconectado'
     $('online').classList.toggle('on',state.online)
+    if(state.official){
+      $('online').textContent=state.archiveOnline?(state.online?'Editores conectados':'Editor do acervo conectado'):'Editor do acervo desconectado'
+      $('online').classList.toggle('on',state.archiveOnline)
+    }
     $('online').title=$('online').textContent
     paint();messages()
   }catch(e){$('online').textContent='Sem conexão';$('online').classList.remove('on');if(first)toast(e.message)}
@@ -212,6 +223,15 @@ async function refresh(first=false){
 function send(d){return api('job',{id:crypto.randomUUID(),...d})}
 $('create').onclick=()=>{
   if(!state)return
+  if(state.official){
+    openBox('Criar vídeo',`<form id="new"><label>Perfil<select name="profile">${options('Todos os perfis')}</select></label>
+      <label>Tema e direção<textarea name="prompt" maxlength="1800" rows="6" required placeholder="O que contar, como começar e qual é a chamada final?"></textarea></label>
+      <p>O roteiro usa a assinatura do editor e a narração consome a franquia de voz. O resultado vai para revisão.</p>
+      <button class="primary">Enviar para produção</button></form>`)
+    $('new').elements.profile.value=$('profile').value==='all'?Object.keys(state.profiles)[0]:$('profile').value
+    form('new',async d=>{await send({...d,kind:'create'});await refresh();go('queue')})
+    return
+  }
   openBox('Criar vídeo','<p>Criação do zero requer um motor de produção instalado. Você já pode enviar um vídeo e pedir ajustes.</p><button id="startUpload">Enviar vídeo</button>')
   $('startUpload').onclick=()=>{$('upload').click()}
 }
@@ -272,7 +292,7 @@ document.addEventListener('click',async ev=>{
   if(!b)return
   try{
     if(b.dataset.open)editor(b.dataset.open)
-    else{await api('retry/'+b.dataset.retry,{});await refresh();toast('Pedido na fila.')}
+    else{await api('retry/'+b.dataset.retry,{catalog:state.jobs.some(j=>j.id===b.dataset.retry&&j.catalog)});await refresh();toast('Pedido na fila.')}
   }catch(e){toast(e.message)}
 })
 let previewURL='',pendingPreview=null
@@ -322,10 +342,13 @@ function editor(id){
     ${/^https:\/\/(www\.)?instagram\.com\//.test(v.link)?`<a href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Ver no Instagram</a>`:''}</div>
     <p>Se o navegador não reproduzir o formato, baixe o original.</p></section>
     <div class="stack"><h2>${esc(label(v))}</h2>
-    <div class="tabs">${['Editor IA','Ajustes',...(v.status?['Legenda']:[]),...(v.status==='revisar'?['Aprovar']:[])].map(t=>`<button data-tab="${t}">${t}</button>`).join('')}</div>
+    <div class="tabs">${['Editor IA','Ajustes',...(v.status?['Legenda']:[]),...(v.status==='revisar'&&!v.sample&&!v.hold?[state.official&&!v.catalog?'Preparar':'Aprovar']:[])].map(t=>`<button data-tab="${t}">${t}</button>`).join('')}</div>
     <div id="tool"></div></div></div>`,true)
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab))
-  tab('Editor IA')
+  if(v.sample){
+    modal.querySelector('.tabs').replaceChildren()
+    $('tool').textContent='Amostra de teste preservada. Disponível apenas para assistir e baixar.'
+  }else tab(v.pendingCheck?'Legenda':'Editor IA')
   if(multi)assemble(id)
 }
 function messages(){
@@ -348,8 +371,8 @@ function tab(t){
   if(t==='Editor IA'){
     tool.innerHTML=`<form id="chat"><div id="messages"></div><label>Mensagem para o editor<textarea name="prompt" required maxlength="1900" rows="4" placeholder="Troque a headline para duas linhas e acelere a fala e a imagem para 1,1x."></textarea></label>
     <div class="row"><button value="chat">Pedir sugestão</button><button value="edit" class="primary">Gerar versão</button></div>
-    <p>O vídeo original fica salvo. A agenda é simulada.</p></form>`
-    if(!state.assisted){
+    <p>${state.official?'O original permanece salvo. Cada nova versão exige revisão.':'O vídeo original fica salvo. A agenda é simulada.'}</p></form>`
+    if(v.catalog?!state.archiveOnline:!state.assisted){
       tool.querySelector('form p').textContent='A análise por IA aguarda conexão com a assinatura do notebook. Para corte, volume e velocidade, use Ajustes.'
     }
     messages()
@@ -364,36 +387,46 @@ function tab(t){
       <div class="row"><label>Início em segundos<input name="start" type="number" step="0.1" min="0" max="600"></label><label>Fim em segundos<input name="end" type="number" step="0.1" min="0" max="600"></label></div>
       <div class="row"><label>Velocidade<select name="speed">${[1,.9,1.05,1.1,1.15,1.2,1.25].map(n=>`<option value="${n}">${String(n).replace('.',',')}x</option>`).join('')}</select></label>
       <label>Som geral (dB)<input type="number" min="-15" max="4" value="0" name="gain"></label>
+      ${v.catalog?'<label>Música separada (dB)<input type="number" min="-15" max="4" value="0" name="music"></label>':''}
       <p>A velocidade altera voz e imagem juntas. O volume geral afeta todas as faixas.</p>
       <button class="primary">Gerar nova versão</button></form>`
     form('adjust',async d=>{
       if(Boolean(d.a)!==Boolean(d.b))throw Error('Preencha as duas linhas da headline.')
-      const edits=[d.a&&`Substitua a headline exatamente por “${d.a}” na primeira linha e “${d.b}” na segunda.`,d.format&&`Modelo ${d.format}.`,+d.start&&`Início ${d.start}s.`,+d.end&&`Fim ${d.end}s.`,+d.speed!==1&&`Velocidade ${d.speed}x.`,+d.gain&&`Som geral ${d.gain} dB.`].filter(Boolean)
+      const edits=[d.a&&`Substitua a headline exatamente por “${d.a}” na primeira linha e “${d.b}” na segunda.`,d.format&&`Modelo ${d.format}.`,+d.start&&`Início ${d.start}s.`,+d.end&&`Fim ${d.end}s.`,+d.speed!==1&&`Velocidade ${d.speed}x.`,+d.gain&&`Som geral ${d.gain} dB.`,+d.music&&`Somente música ${d.music} dB.`].filter(Boolean)
       if(!edits.length)throw Error('Escolha pelo menos uma mudança.')
       await send({source:v.id,kind:'edit',prompt:edits.join(' '),plan:{headline:d.a?[d.a,d.b]:[],modelo:d.format||'original',inicio:+d.start,fim:+d.end,velocidade:+d.speed,volume_db:+d.gain}})
       tab('Editor IA');await refresh()
     })
   }else if(t==='Legenda'){
-    tool.innerHTML=`<form id="legend"><label>Texto da publicação<textarea name="caption" rows="12" required maxlength="4000" ${v.status==='revisar'?'':'readonly'}>${esc(v.legenda)}</textarea></label>
+    tool.innerHTML=`${v.pendingCheck?'<p role="alert">Envio em verificação. A publicação ainda não foi confirmada. Não reenvie este vídeo.</p>':''}<form id="legend"><label>Texto da publicação<textarea name="caption" rows="12" required maxlength="4000" ${v.status==='revisar'?'':'readonly'}>${esc(v.legenda)}</textarea></label>
     ${v.status==='revisar'?'<button class="primary">Salvar legenda</button>':'<p>Somente leitura para preservar o histórico e o calendário.</p>'}</form>`
     form('legend',async d=>{await api('caption/'+v.id,{...d,previous:v.legenda});await refresh();tab(t);toast('Legenda salva.')})
   }else{
+    if(t==='Preparar'){
+      tool.innerHTML=`<form id="prepare"><p>Leve esta versão para o acervo de ${esc(profile(v))}. A publicação só será liberada após a aprovação no calendário.</p><button class="primary">Preparar para revisão</button></form>`
+      form('prepare',async()=>{
+        const r=await api('prepare/'+v.id,{confirm:v.id,previous:v.legenda})
+        await refresh();editor(r.id);tab('Legenda')
+      })
+      return
+    }
     const slot=state.slots[v.boneco]
-    tool.innerHTML=`<form id="approve"><p>Simular agendamento para <b>${esc(state.handles[v.boneco]||profile(v))}</b>.</p>
+    tool.innerHTML=`<form id="approve"><p>${state.official?'Liberar publicação automática em':'Simular agendamento para'} <b>${esc(state.handles[v.boneco]||profile(v))}</b>.</p>
     <div class="bubble">${esc(v.legenda||'Cadastre a legenda antes de aprovar.')}</div>
     <label>Data e hora de Brasília<input type="datetime-local" name="when" required min="${state.clock.replace(' ','T')}" value="${slot?slot.replace(' ','T'):''}"></label>
     <label><span><input type="checkbox" required> Conferi o perfil, o vídeo e a legenda.</span></label>
-    <button class="primary">Aprovar e simular</button></form>`
+    ${state.approvalLock?'<label>Senha de aprovação<input name="approvalPassword" type="password" autocomplete="off" required></label>':''}
+    <button class="primary">${state.official?'Aprovar e agendar':'Aprovar e simular'}</button></form>`
     form('approve',async d=>{
-      await api('approve/'+v.id,{...d,version:v.versao,profile:v.boneco,confirm:v.id,previous:v.legenda})
-      await refresh();go('agenda');toast('Simulação salva para '+date(d.when))
+      await api('approve/'+v.id,{...d,live:!!v.catalog,revision:v.revision,version:v.versao,profile:v.boneco,confirm:v.id,previous:v.legenda})
+      await refresh();go('agenda');toast((state.official?'Agendado para ':'Simulação salva para ')+date(d.when))
     })
   }
 }
 setInterval(()=>{if(!document.hidden)refresh()},10000)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 function forReview(v){
-  return v.status==='revisar'
+  return v.status==='revisar'&&!v.sample
 }
 function renderSummary(){
   const counts=[
@@ -437,7 +470,10 @@ async function loadAudit(older=false){
     $('more').hidden=!r.more
   }catch(e){if(request===auditRequest)$('activity').textContent=e.message}
 }
-$('historyFilters').onchange=()=>loadAudit()
+$('historyFilters').onchange=e=>{
+  if(e.target.name==='origin'){$('actor').value='';$('event').value=''}
+  loadAudit()
+}
 $('historyFilters').onsubmit=e=>{e.preventDefault();loadAudit()}
 $('historyFilters').onreset=()=>setTimeout(()=>loadAudit(),0)
 $('more').onclick=()=>loadAudit(true)
