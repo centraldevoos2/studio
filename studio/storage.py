@@ -61,7 +61,16 @@ def url(op, claims):
 def upload(size, **info):
     if type(size) != int or not 16 <= size <= LIMIT:
         abort(400, "Arquivo fora do limite.")
-    return dict(url=url("write", dict(id=uuid.uuid4().hex, size=size, **info)))
+    item = dict(id=uuid.uuid4().hex, size=size, **info)
+    if app.config.get("BUCKET_LOGIN"):
+        from .bucket import grant
+        from .db import one
+
+        used = one("SELECT COALESCE(SUM(size_bytes),0) AS total FROM assets")["total"]
+        if used + size > app.config.get("BUCKET_MAX_BYTES", 950_000_000):
+            abort(409, "Sem espaço para esta versão. Confira a capacidade no Supabase.")
+        return grant(item)
+    return dict(url=url("write", item))
 
 
 @files.after_request

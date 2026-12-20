@@ -16,7 +16,7 @@ from flask import current_app as app
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
-from . import db, storage
+from . import bucket, db, storage
 from .db import one, rows, run
 
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -66,10 +66,11 @@ def asset(key):
 
 def describe(a):
     if not a["version"]:
-        return {k: a[k] for k in ("id", "name", "profile", "stamp")}
+        return {k: a[k] for k in ("id", "name", "profile", "stamp", "size_bytes")}
     return dict(
         id=a["id"],
         titulo=a["name"],
+        size_bytes=a["size_bytes"],
         boneco=a["profile"],
         criado_em=a["stamp"],
         versao=a["version"],
@@ -193,6 +194,16 @@ def make(config):
     root = Path(__file__).resolve().parents[1] / "public"
     a = Flask(__name__, static_folder=str(root), static_url_path="")
     a.config.update(config)
+    if config.get("BUCKET_LOGIN") is not None:
+        credentials = config["BUCKET_LOGIN"]
+        if (
+            not config["CLOUD"]
+            or config["MEDIA_ORIGIN"] != config["AUTH_URL"]
+            or not isinstance(credentials, dict)
+            or set(credentials) != {"email", "password"}
+            or not all(isinstance(x, str) and x for x in credentials.values())
+        ):
+            raise RuntimeError("Confira o acesso ao armazenamento privado.")
     access = config.get("SHARED_ACCESS")
     if access is not None and not (
         isinstance(access, dict)
@@ -239,7 +250,7 @@ def make(config):
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
-                "Content-Security-Policy": f"default-src 'self'; media-src 'self' {media}; connect-src 'self' {media}; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+                "Content-Security-Policy": f"default-src 'self'; media-src 'self' blob: {media}; connect-src 'self' {media}; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
             }
         )
         return res
@@ -303,6 +314,9 @@ def make(config):
             slots=slots,
             guideSeen=bool(g.user["seen"]),
             sourceAvailable=Path(__file__).with_name("release.zip").is_file(),
+            storageLimit=a.config.get("BUCKET_MAX_BYTES", 950_000_000),
+            storageUsed=sum(v["size_bytes"] for v in media),
+            partSize=bucket.PART if config.get("BUCKET_LOGIN") else 0,
             remoteMedia=config["MEDIA_ORIGIN"].startswith("https://"),
             clock=stamp()[:16],
             items=[describe(m) for m in media if m["version"]],
@@ -343,6 +357,7 @@ def make(config):
         profile = text("profile")
         name = text("name", 220)
         require(profile in config["PROFILES"] and name.lower().endswith((".mp4", ".mov")))
+        require(type(g.data.get("size")) is int and g.data["size"] <= 280 * 1024**2, 400)
         return storage.upload(
             g.data.get("size"), kind="source", author=g.user["uid"], name=name, profile=profile
         )
@@ -365,8 +380,38 @@ def make(config):
             audit("Envio", x["id"], x["name"])
         return dict(id=x["id"])
 
+    @a.post("/api/confirm-transfer")
+    @a.post("/api/machine/confirm-transfer")
+    def check_transfer():
+        require(config.get("BUCKET_LOGIN"), 404)
+        ticket = text("ticket", 4096)
+        item = storage.read("bucket", ticket)
+        if request.path.startswith("/api/machine/"):
+            require(item["kind"] == "output", 403)
+        else:
+            require(item["kind"] == "source" and item["author"] == g.user["uid"], 403)
+        # Do not hold a Postgres session throughout a potentially large transfer.
+        if "db" in g:
+            g.pop("db").close()
+        return bucket.confirm(ticket)
+
+    @a.get("/api/parts/<key>")
+    def parts(key):
+        require(config.get("BUCKET_LOGIN"), 404)
+        return bucket.manifest(asset(key))
+
     @a.get("/api/media/<key>")
     def media(key):
+        if config.get("BUCKET_LOGIN"):
+            v = asset(key)
+            download = request.args.get("download") == "1"
+            require(
+                v["size_bytes"] <= bucket.PART or (not download and request.args.get("poster") == "1"),
+                409,
+                "Abra a versão completa pelo painel.",
+            )
+            path = bucket.parts(v["id"], v["size_bytes"])[0][0]
+            return redirect(bucket.sign(path) + ("&download=studio.mp4" if download else ""))
         return redirect(
             storage.url("read", dict(id=asset(key)["id"], download=request.args.get("download") == "1"))
         )
@@ -549,6 +594,8 @@ def machine(a):
     @a.post("/api/machine/source/<key>")
     def source(key):
         j = active(key)
+        if a.config.get("BUCKET_LOGIN"):
+            return bucket.manifest(asset(j["source"]))
         return dict(url=storage.url("read", dict(id=j["source"])))
 
     @a.post("/api/machine/status/<key>")
@@ -620,6 +667,8 @@ def cloud():
     return make(
         dict(
             CLOUD=True,
+            BUCKET_MAX_BYTES=int(os.environ.get("STUDIO_BUCKET_MAX_BYTES", "950000000")),
+            BUCKET_LOGIN=json.loads(os.environ.get("STUDIO_BUCKET_LOGIN", "null")),
             SHARED_ACCESS=json.loads(os.environ.get("STUDIO_SHARED_ACCESS", "null")),
             ORIGIN=origin("STUDIO_ORIGIN"),
             AUTH_URL=origin("SUPABASE_URL"),

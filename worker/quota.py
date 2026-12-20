@@ -33,7 +33,9 @@ def allowed(response):
     if limits.get("secondary") is not None:
         windows.append(limits["secondary"])
     return all(
-        isinstance(w, dict) and type(w.get("usedPercent")) in (int, float) and 0 <= w["usedPercent"] < STOP_AT
+        isinstance(w, dict)
+        and type(w.get("usedPercent")) in (int, float)
+        and 0 <= w["usedPercent"] < STOP_AT
         for w in windows
     )
 

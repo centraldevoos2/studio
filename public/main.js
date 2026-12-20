@@ -11,7 +11,7 @@ function toast(msg){
   clearTimeout(timer);timer=setTimeout(()=>t.hidden=true,5500)
 }
 function signOut(){
-  state=me=null;last='';tour.close();modal.close();view='review';auditRequest++
+  releasePreview();state=me=null;last='';tour.close();modal.close();view='review';auditRequest++
   observer.disconnect()
   for(const key of ['content','people','activity','actor','event','nav','summary','profile','account','navigate'])$(key).replaceChildren()
   $('find').value='';$('historyFilters').reset()
@@ -57,7 +57,7 @@ function openBox(title,markup,wide=false){
   modal.scrollTop=0
 }
 $('close').onclick=()=>modal.close()
-modal.onclose=()=>{selected='';$('body').replaceChildren();document.body.append($('toast'))}
+modal.onclose=()=>{releasePreview();selected='';$('body').replaceChildren();document.body.append($('toast'))}
 $('account').onclick=()=>{
   openBox('Minha conta','<p>'+esc(me.user)+' · '+(me.role==='admin'?'Administração':'Edição')+'</p><button id="logout">Sair do Studio</button>')
   $('logout').onclick=async()=>{await api('logout',{});signOut()}
@@ -123,7 +123,7 @@ function nav(){
   $('showTour').onclick=tutorial
   $('sourceCode').hidden=!state.sourceAvailable
   $('installInfo').textContent=state.remoteMedia
-    ? 'Vídeos compartilhados · Edição no notebook · A agenda simula publicações.'
+    ? (state.partSize?'Acervo · '+Math.ceil(state.storageUsed/1e6)+' de '+Math.floor(state.storageLimit/1e6)+' MB':'Vídeos compartilhados')+' · Edição no notebook · A agenda simula publicações.'
     : 'Mídia local · A agenda simula publicações.'
   $('title').textContent=views[view][0]
   const audit=view==='audit'
@@ -168,7 +168,7 @@ function job(j){
 }
 const observer=new IntersectionObserver(es=>es.forEach(x=>{
   if(x.isIntersecting){
-    let v=x.target;v.preload='metadata';v.src='/api/media/'+v.dataset.key+'#t=0.55';observer.unobserve(v)
+    let v=x.target;v.preload='metadata';v.src='/api/media/'+v.dataset.key+'?poster=1#t=0.55';observer.unobserve(v)
   }
 }),{rootMargin:'100px'})
 function paint(){
@@ -226,16 +226,27 @@ $('upload').onclick=()=>{
     if(d.file.size>280*1024*1024)throw Error('Escolha um vídeo de até 280 MB.')
     const progress=$('progress');progress.hidden=false
     const grant=await api('uploads',{profile:d.profile,name:d.file.name,size:d.file.size})
-    const receipt=await new Promise((resolve,reject)=>{
-      const xhr=new XMLHttpRequest()
-      xhr.open('PUT',grant.url)
-      xhr.responseType='json'
-      xhr.upload.onprogress=e=>progress.value=100*e.loaded/e.total
-      xhr.onload=()=>xhr.response?.receipt?resolve(xhr.response.receipt):reject(Error(xhr.response?.error||'Arquivo não aceito.'))
-      xhr.onerror=()=>reject(Error('Envio interrompido. Tente novamente.'))
-      xhr.setRequestHeader('Content-Type','application/octet-stream')
-      xhr.send(d.file)
-    })
+    let receipt
+    for(const [index,url] of (grant.parts||[grant.url]).entries()){
+      const off=index*(grant.chunk||0)
+      const part=grant.parts?d.file.slice(off,off+grant.chunk,'video/mp4'):d.file
+      const res=await new Promise((resolve,reject)=>{
+        const xhr=new XMLHttpRequest()
+        xhr.open('PUT',url)
+        xhr.responseType='json'
+        xhr.upload.onprogress=e=>progress.value=100*(off+e.loaded)/d.file.size
+        xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve(xhr.response):reject(Error(xhr.response?.message||xhr.response?.error||'Arquivo não aceito.'))
+        xhr.onerror=()=>reject(Error('Envio interrompido. Tente novamente.'))
+        xhr.setRequestHeader('Content-Type',grant.parts?'video/mp4':'application/octet-stream')
+        xhr.send(part)
+      })
+      if(!grant.parts)receipt=res?.receipt
+    }
+    if(grant.parts){
+      const b=$('up')?.querySelector('button')
+      if(b)b.textContent='Conferindo vídeo…'
+      receipt=(await api('confirm-transfer',{ticket:grant.ticket})).receipt
+    }
     const result=await api('uploads/finish',{receipt})
     await refresh();view='files';$('profile').value='all';$('find').value='';nav();paint();editor(result.id)
   })
@@ -248,14 +259,49 @@ document.addEventListener('click',async ev=>{
     else{await api('retry/'+b.dataset.retry,{});await refresh();toast('Pedido na fila.')}
   }catch(e){toast(e.message)}
 })
+let previewURL='',pendingPreview=null
+function releasePreview(){
+  pendingPreview?.abort()
+  pendingPreview=null
+  if(previewURL)URL.revokeObjectURL(previewURL)
+  previewURL=''
+}
+async function assemble(id){
+  const task=pendingPreview=new AbortController()
+  const player=modal.querySelector('video.player')
+  const download=modal.querySelector('[data-download]')
+  const progress=modal.querySelector('[data-loading]')
+  try{
+    const list=await api('parts/'+encodeURIComponent(id))
+    const blocks=[]
+    for(const [index,url] of list.parts.entries()){
+      if(task.signal.aborted)return
+      progress.textContent='Carregando vídeo · '+(index+1)+' de '+list.parts.length
+      const response=await fetch(url,{signal:task.signal,referrerPolicy:'no-referrer'})
+      if(!response.ok)throw Error('Não foi possível abrir o vídeo.')
+      blocks.push(await response.blob())
+    }
+    if(task.signal.aborted)return
+    const video=new Blob(blocks,{type:'video/mp4'})
+    if(video.size!==list.size)throw Error('Transferência incompleta. Abra o vídeo novamente.')
+    previewURL=URL.createObjectURL(video)
+    player.src=previewURL
+    download.href=previewURL
+    download.download='studio-'+id+'.mp4'
+    download.hidden=false
+    progress.hidden=true
+  }catch(e){if(!task.signal.aborted)progress.textContent='Falha ao baixar. Reabra o vídeo para tentar novamente.'}
+}
 function editor(id){
   const v=item(id)
   if(!v)return toast('Atualize o acervo para abrir a versão.')
   api('view/'+encodeURIComponent(id),{}).catch(e=>toast(e.message))
+  releasePreview()
+  const multi=state.partSize>0&&v.size_bytes>state.partSize
   selected=id
   openBox(`${profile(v)} · ${v.versao?'Versão '+v.versao:'Original'}`,`<div class="split">
-    <section class="left"><video class="player" src="/api/media/${esc(id)}" controls playsinline preload="metadata"></video><div class="row">
-    <a class="button" href="/api/media/${esc(id)}?download=1">↓ Baixar vídeo</a>
+    <section class="left"><video class="player" ${multi?'':'src="/api/media/'+esc(id)+'"'} controls playsinline preload="metadata"></video><div class="row">
+    ${multi?'<span data-loading>Carregando vídeo…</span><a data-download class="button" hidden>↓ Baixar vídeo</a>':'<a class="button" href="/api/media/'+esc(id)+'?download=1">↓ Baixar vídeo</a>'}
     ${item(v.studio_parent)?`<button data-open="${esc(v.studio_parent)}">Ver original</button>`:''}
     ${/^https:\/\/(www\.)?instagram\.com\//.test(v.link)?`<a href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Ver no Instagram</a>`:''}</div>
     <p>Se o navegador não reproduzir o formato, baixe o original.</p></section>
@@ -264,6 +310,7 @@ function editor(id){
     <div id="tool"></div></div></div>`,true)
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab))
   tab('Editor IA')
+  if(multi)assemble(id)
 }
 function messages(){
   if(!$('messages')||!selected)return

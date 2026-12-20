@@ -282,7 +282,15 @@ class Connection:
                 raise ValueError("Destino inválido")
 
     def transfer(self, method, url, **kw):
-        if not url.startswith(self.media + "/files/"):
+        if not (
+            url.startswith(self.media + "/files/")
+            or url.startswith(
+                self.media
+                + "/storage/v1/object/"
+                + ("upload/sign/" if method == "PUT" else "sign/")
+                + "studio-videos/"
+            )
+        ):
             raise Review("Armazenamento diferente do configurado.")
         res = requests.request(method, url, timeout=(10, 600), allow_redirects=False, **kw)
         if res.status_code != 200:
@@ -384,12 +392,14 @@ def process(j):
                 archive("meta.json")
         if not Path("meta.json").exists():
             if not src.exists():
-                url = api("source/" + key, lease, json={}).json()["url"]
-                with connection.transfer("GET", url, stream=True) as r, open("entrada.tmp", "wb") as f:
-                    for part in r.iter_content(1024 * 1024):
-                        if f.tell() + len(part) > 290 * 1024**2:
-                            raise Review("Vídeo muito grande.")
-                        f.write(part)
+                source = api("source/" + key, lease, json={}).json()
+                with open("entrada.tmp", "wb") as f:
+                    for url in source.get("parts") or [source["url"]]:
+                        with connection.transfer("GET", url, stream=True) as r:
+                            for part in r.iter_content(1024 * 1024):
+                                if f.tell() + len(part) > 290 * 1024**2:
+                                    raise Review("Vídeo muito grande.")
+                                f.write(part)
                 Path("entrada.tmp").replace(src)
             with src.open("rb") as fh:
                 if hashlib.file_digest(fh, "sha256").hexdigest() != j["sha"]:
@@ -405,7 +415,19 @@ def process(j):
                 raise Review("O resultado excedeu 290 MB. Reduza a duração.")
             grant = api("status/" + key, lease, json=dict(**meta, size=out.stat().st_size)).json()
             with out.open("rb") as f:
-                receipt = connection.transfer("PUT", grant["url"], data=f).json()["receipt"]
+                if "parts" in grant:
+                    for url in grant["parts"]:
+                        block = f.read(grant["chunk"])
+                        connection.transfer(
+                            "PUT", url, data=block, headers={"Content-Type": "video/mp4"}
+                        ).close()
+                    if f.read(1):
+                        raise RuntimeError("Envio incompleto.")
+                    receipt = api("confirm-transfer", lease, json={"ticket": grant["ticket"]}).json()[
+                        "receipt"
+                    ]
+                else:
+                    receipt = connection.transfer("PUT", grant["url"], data=f).json()["receipt"]
             api("finish/" + key, lease, json={"receipt": receipt})
     except Exception as exc:
         logging.error("%s %s", key, type(exc).__name__)
